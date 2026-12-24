@@ -221,7 +221,7 @@
       <div class="lg:col-span-6 lg:pr-4">
         <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-[#dde0e7] bg-base-200 px-3 py-1 text-[12px] font-medium text-[#4b515e]">
           <span class="h-1.5 w-1.5 rounded-full bg-[#10b981] pulse-live"></span>
-          <span>Stable v1.1.0 &amp; Nightly builds live</span>
+          <span>Stable v1.2.0 &amp; Nightly builds live</span>
         </div>
 
         <h1 class="font-display text-[2.65rem] font-semibold leading-[1.02] tracking-[-0.03em] text-base-content sm:text-[3.75rem] lg:text-[4.1rem]">
@@ -233,7 +233,7 @@
         </p>
 
         <div class="mt-8 flex flex-wrap items-center gap-3">
-          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-arm64-v8a.apk"
              target="_blank" rel="noopener noreferrer"
              class="btn btn-primary btn-lg h-12 min-h-0 px-6 text-[0.9375rem] font-medium">
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -492,7 +492,7 @@
                     <div class="flex items-center justify-between">
                       <div>
                         <div class="text-[12.5px] font-semibold text-white">Release channel</div>
-                        <div id="sim-channel-sub" class="text-[10.5px] text-white/55">Installed v1.1.0 · Signed stable</div>
+                        <div id="sim-channel-sub" class="text-[10.5px] text-white/55">Installed v1.2.0 · Signed stable</div>
                       </div>
                       <span id="sim-update-dot" class="h-2 w-2 rounded-full bg-[#34d399]"></span>
                     </div>
@@ -500,7 +500,7 @@
                       <button type="button" data-channel="stable" class="rounded-lg bg-[#232531] py-1.5 text-white">Stable</button>
                       <button type="button" data-channel="nightly" class="rounded-lg py-1.5 text-white/55 hover:text-white">Nightly</button>
                     </div>
-                    <div id="sim-update-msg" class="mt-2 text-[10.5px] font-medium text-[#34d399]">✓ Up to date · v1.1.0</div>
+                    <div id="sim-update-msg" class="mt-2 text-[10.5px] font-medium text-[#34d399]">✓ Up to date · v1.2.0</div>
                     <button type="button" id="btn-sim-update" class="mt-2 h-8 w-full rounded-xl border border-white/12 bg-[#232531] text-[11px] font-semibold text-white hover:bg-white/14">
                       Check for updates
                     </button>
@@ -766,7 +766,7 @@
               <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Volume-Down kill switch</span></li>
             </ul>
           </div>
-          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-arm64-v8a.apk"
              target="_blank" rel="noopener noreferrer"
              class="btn mt-8 h-11 min-h-0 w-full border border-[#dde0e7] bg-base-100 text-[0.9rem] font-medium text-base-content hover:border-base-content/25 hover:bg-base-300">
             Download APK
@@ -794,7 +794,7 @@
               <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-white/65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Stable &amp; Nightly in-app updates</span></li>
             </ul>
           </div>
-          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-arm64-v8a.apk"
              target="_blank" rel="noopener noreferrer"
              class="btn mt-8 h-11 min-h-0 w-full border-0 bg-white text-[0.9rem] font-medium text-[#0d0d10] hover:bg-white/90">
             Upgrade for $0
@@ -841,7 +841,7 @@
             </p>
           </div>
           <div class="flex flex-wrap gap-3 lg:col-span-5 lg:justify-end">
-            <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+            <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-arm64-v8a.apk"
                target="_blank" rel="noopener noreferrer"
                class="btn btn-lg h-12 min-h-0 border-0 bg-white px-6 text-[0.9375rem] font-medium text-[#0d0d10] hover:bg-white/90">
               Download APK
@@ -1149,8 +1149,8 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
             : "rounded-lg py-1.5 text-white/55 hover:text-white";
         });
         simChannelSub.textContent = chosen === "nightly"
-          ? "Installed v1.1.0 · Nightly builds from main"
-          : "Installed v1.1.0 · Signed stable";
+          ? "Installed v1.2.0 · Nightly builds from main"
+          : "Installed v1.2.0 · Signed stable";
 
         if (checkNow) {
           simUpdateMsg.textContent = "Checking GitHub Releases…";
@@ -1158,12 +1158,12 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
           simUpdateDot.style.background = "#fbbf24";
           setTimeout(() => {
             if (chosen === "nightly") {
-              simUpdateMsg.textContent = "New Nightly ready: v1.1.1-nightly1 · 3.1 MB";
+              simUpdateMsg.textContent = "New Nightly ready: v1.2.1-nightly1 · 3.1 MB";
               simUpdateMsg.style.color = "#f4f4f7";
               simUpdateDot.style.background = "#fbbf24";
-              btnSimUpdate.textContent = "Update to v1.1.1-nightly1";
+              btnSimUpdate.textContent = "Update to v1.2.1-nightly1";
             } else {
-              simUpdateMsg.textContent = "✓ Up to date · v1.1.0";
+              simUpdateMsg.textContent = "✓ Up to date · v1.2.0";
               simUpdateMsg.style.color = "#34d399";
               simUpdateDot.style.background = "#34d399";
               btnSimUpdate.textContent = "Check for updates";
