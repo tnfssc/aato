@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="aato">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aato — On-device Android agent</title>
+  <meta name="description" content="An open-source, on-device Android autonomous agent. Bring your own LLM key, navigate any app, run Unix shell over /memory, expose 17 tools via built-in MCP, and stay in control with ask() approvals and a Volume-Down kill switch." />
+  <link rel="canonical" href="https://aato.sharath.page/" />
+  <meta property="og:title" content="Aato — On-device Android agent" />
+  <meta property="og:description" content="Your phone, on autopilot. Open-source Android 15+ autonomous agent with BYO LLM key, Accessibility screen control, built-in MCP server, and hardware kill switch." />
+  <meta property="og:url" content="https://aato.sharath.page/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://aato.sharath.page/poster.jpg" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%230d0e13'/%3E%3Crect x='8.5' y='42.5' width='11.5' height='8.5' rx='4.2' fill='%23e4e4ea'/%3E%3Crect x='88' y='42.5' width='11.5' height='8.5' rx='4.2' fill='%23e4e4ea'/%3E%3Cpath fill='%23fbbf24' d='M54,11.5 C30,11.5 20,19.8 17.2,36.2 L14.8,53.2 L93.2,53.2 L90.8,36.2 C88,19.8 78,11.5 54,11.5 Z'/%3E%3Cpath fill='%2311131b' d='M54,21.5 C68.8,21.5 77.2,26.2 79,36.4 L80.8,48.2 L27.2,48.2 L29,36.4 C30.8,26.2 39.2,21.5 54,21.5 Z'/%3E%3Cpath fill='%2310b981' d='M14.8,56 L93.2,56 L91.4,68.2 C89.8,78.4 81.8,84.4 71.2,84.4 L36.8,84.4 C26.2,84.4 18.2,78.4 16.6,68.2 Z'/%3E%3Ccircle cx='54' cy='70.2' r='10' fill='%230b0d12'/%3E%3Ccircle cx='54' cy='70.2' r='7.2' fill='%23fffbeb'/%3E%3C/svg%3E" />
+
+  <!-- Typography: Bricolage Grotesque + IBM Plex Sans & Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- DaisyUI v5 + Tailwind CSS v4 -->
+  <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+
+  <style>
+    [data-theme="aato"] {
+      color-scheme: light;
+      --color-base-100: #f4f5f7;
+      --color-base-200: #ffffff;
+      --color-base-300: #e6e8ed;
+      --color-base-content: #0d0d10;
+      --color-primary: #0d0d10;
+      --color-primary-content: #f4f4f6;
+      --color-secondary: #e6e8ed;
+      --color-secondary-content: #0d0d10;
+      --color-accent: #059669;
+      --color-accent-content: #ffffff;
+      --color-neutral: #18181d;
+      --color-neutral-content: #f4f4f6;
+      --radius-selector: 9999px;
+      --radius-field: 0.875rem;
+      --radius-box: 1.5rem;
+      --border: 1px;
+      --depth: 0;
+      --noise: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    .font-display {
+      font-family: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+      font-optical-sizing: auto;
+    }
+
+    .font-code {
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Interactive Phone Chassis + Obsidian Surfaces */
+    .phone-chassis {
+      background: linear-gradient(155deg, #24262e 0%, #0d0d11 38%, #15161c 100%);
+      box-shadow:
+        0 34px 70px -24px rgba(13, 13, 16, 0.36),
+        0 10px 24px -10px rgba(13, 13, 16, 0.24),
+        inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    }
+
+    .obsidian-glass {
+      background: rgba(20, 21, 27, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      color: #f4f4f7;
+      backdrop-filter: blur(20px) saturate(145%);
+      -webkit-backdrop-filter: blur(20px) saturate(145%);
+      box-shadow:
+        0 12px 28px -6px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    .spring-transform {
+      transition:
+        transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 220ms ease;
+    }
+
+    .sim-scroll { scrollbar-width: none; }
+    .sim-scroll::-webkit-scrollbar { display: none; }
+
+    /* Hardware Volume-Down kill switch button on phone bezel */
+    .hw-kill-btn {
+      position: absolute;
+      right: -3px;
+      top: 192px;
+      height: 54px;
+      width: 5px;
+      border-radius: 0 4px 4px 0;
+      background: #353844;
+      cursor: pointer;
+      transition: background 180ms, box-shadow 180ms, width 180ms;
+    }
+    .hw-kill-btn:hover, .hw-kill-btn.armed {
+      background: #fb7185;
+      width: 6px;
+      box-shadow: 0 0 14px rgba(251, 113, 133, 0.8);
+    }
+
+    /* Ghost finger dot during autoplay */
+    .autoplay-dot {
+      position: absolute;
+      z-index: 60;
+      width: 28px;
+      height: 28px;
+      margin-left: -14px;
+      margin-top: -14px;
+      border-radius: 9999px;
+      background: rgba(52, 211, 153, 0.25);
+      border: 2px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+      opacity: 0;
+      transform: translate3d(160px, 520px, 0) scale(1);
+      transition:
+        transform 460ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 200ms ease;
+    }
+    .autoplay-dot.is-pressed {
+      background: rgba(52, 211, 153, 0.52);
+    }
+
+    /* Visual touch ripple inside simulated Android app */
+    @keyframes ripplePop {
+      0% { transform: scale(0.35); opacity: 0.95; }
+      100% { transform: scale(1.75); opacity: 0; }
+    }
+    .sim-ripple {
+      position: absolute;
+      width: 56px;
+      height: 56px;
+      margin-left: -28px;
+      margin-top: -28px;
+      border-radius: 9999px;
+      border: 2px solid #34d399;
+      background: rgba(52, 211, 153, 0.20);
+      pointer-events: none;
+      animation: ripplePop 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      z-index: 45;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    .pulse-live { animation: pulseDot 1.6s ease-in-out infinite; }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .spring-transform, .autoplay-dot { transition: none !important; }
+      .pulse-live { animation: none !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-base-100 text-base-content selection:bg-primary selection:text-primary-content">
+
+  <!-- Top Navigation -->
+  <header class="mx-auto max-w-[1120px] px-5 pt-6 sm:px-8">
+    <div class="navbar min-h-0 px-0 py-0">
+      <div class="flex-1">
+        <a href="https://aato.sharath.page/" class="inline-flex items-center gap-3 rounded-xl py-1 pr-2 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent">
+          <span class="flex h-9 w-9 items-center justify-center overflow-hidden rounded-[11px] bg-[#0d0e13] shadow-sm">
+            <!-- Full-bleed Aato Auto-Rickshaw Mark -->
+            <svg viewBox="0 0 108 108" class="h-9 w-9" aria-hidden="true">
+              <defs>
+                <linearGradient id="navBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#191B23"/><stop offset="100%" stop-color="#0A0B0F"/></linearGradient>
+                <linearGradient id="navCanopy" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FDE047"/><stop offset="55%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient>
+                <linearGradient id="navBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#059669"/></linearGradient>
+              </defs>
+              <rect width="108" height="108" rx="26" fill="url(#navBg)"/>
+              <rect x="8.5" y="42.5" width="11.5" height="8.5" rx="4.2" fill="#E4E4EA"/>
+              <rect x="88.0" y="42.5" width="11.5" height="8.5" rx="4.2" fill="#E4E4EA"/>
+              <path fill="url(#navCanopy)" d="M54,11.5 C30.0,11.5 20.0,19.8 17.2,36.2 L14.8,53.2 L93.2,53.2 L90.8,36.2 C88.0,19.8 78.0,11.5 54,11.5 Z"/>
+              <path fill="#11131B" d="M54,21.5 C68.8,21.5 77.2,26.2 79.0,36.4 L80.8,48.2 L27.2,48.2 L29.0,36.4 C30.8,26.2 39.2,21.5 54,21.5 Z"/>
+              <path fill="url(#navBody)" d="M14.8,56.0 L93.2,56.0 L91.4,68.2 C89.8,78.4 81.8,84.4 71.2,84.4 L36.8,84.4 C26.2,84.4 18.2,78.4 16.6,68.2 Z"/>
+              <rect x="18.0" y="56.0" width="72.0" height="3.4" rx="1.7" fill="#FBBF24"/>
+              <circle cx="28.0" cy="70.2" r="3.6" fill="#FDE047"/>
+              <circle cx="80.0" cy="70.2" r="3.6" fill="#FDE047"/>
+              <circle cx="54" cy="70.2" r="10.2" fill="#0B0D12"/>
+              <circle cx="54" cy="70.2" r="7.6" fill="#FFFBEB"/>
+              <rect x="47.5" y="83.4" width="13.0" height="14.2" rx="5.5" fill="#272A35" stroke="#0B0D12" stroke-width="2.2"/>
+            </svg>
+          </span>
+          <span class="font-display text-lg font-semibold tracking-tight text-base-content">Aato</span>
+        </a>
+      </div>
+      <nav aria-label="Primary" class="flex items-center gap-1 sm:gap-2">
+        <a href="#film" class="btn btn-ghost btn-sm font-normal text-[#575d6b] hover:text-base-content">Film</a>
+        <a href="#capabilities" class="btn btn-ghost btn-sm font-normal text-[#575d6b] hover:text-base-content">Features</a>
+        <a href="#trust" class="btn btn-ghost btn-sm hidden font-normal text-[#575d6b] hover:text-base-content sm:inline-flex">Trust</a>
+        <a href="#pricing" class="btn btn-ghost btn-sm hidden font-normal text-[#575d6b] hover:text-base-content sm:inline-flex">Pricing</a>
+        <a href="#install" class="btn btn-ghost btn-sm hidden font-normal text-[#575d6b] hover:text-base-content md:inline-flex">Install</a>
+        <a href="https://github.com/tnfssc/aato" target="_blank" rel="noopener noreferrer"
+           class="btn btn-sm btn-ghost border border-[#dde0e7] bg-base-200 font-medium text-base-content hover:border-base-content/25 hover:bg-base-200">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+          </svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-[1120px] px-5 sm:px-8">
+
+    <!-- Hero: Direct statement + Live Interactive Aato Phone Simulator -->
+    <section class="grid items-center gap-12 pt-12 pb-20 lg:grid-cols-12 lg:gap-10 lg:pt-16 lg:pb-24">
+
+      <!-- Left: Headline + Downloads -->
+      <div class="lg:col-span-6 lg:pr-4">
+        <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-[#dde0e7] bg-base-200 px-3 py-1 text-[12px] font-medium text-[#4b515e]">
+          <span class="h-1.5 w-1.5 rounded-full bg-[#10b981] pulse-live"></span>
+          <span>Stable v1.1.0 &amp; Nightly builds live</span>
+        </div>
+
+        <h1 class="font-display text-[2.65rem] font-semibold leading-[1.02] tracking-[-0.03em] text-base-content sm:text-[3.75rem] lg:text-[4.1rem]">
+          Your phone, on autopilot.
+        </h1>
+
+        <p class="mt-6 max-w-[44ch] text-[1.0625rem] leading-[1.65] text-[#4b515e]">
+          An open-source, on-device Android autonomous agent. Bring your own LLM key to navigate your apps, read opt-in Calendar, SMS &amp; alerts, run Unix pipelines over <span class="font-code text-[0.9em]">/memory</span>, or expose 17 phone tools over built-in MCP.
+        </p>
+
+        <div class="mt-8 flex flex-wrap items-center gap-3">
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+             target="_blank" rel="noopener noreferrer"
+             class="btn btn-primary btn-lg h-12 min-h-0 px-6 text-[0.9375rem] font-medium">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+            Download APK
+          </a>
+
+          <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%7B%22id%22%3A%22page.sharath.aato%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Ftnfssc%2Faato%22%2C%22author%22%3A%22tnfssc%22%2C%22name%22%3A%22Aato%22%2C%22additionalSettings%22%3A%22%7B%7D%22%7D"
+             target="_blank" rel="noopener noreferrer"
+             class="btn btn-lg h-12 min-h-0 border border-[#dde0e7] bg-base-200 px-5 text-[0.9375rem] font-medium text-base-content hover:border-base-content/25 hover:bg-base-200">
+            Get via Obtainium
+          </a>
+        </div>
+
+        <p class="mt-5 text-[0.8125rem] leading-relaxed text-[#575d6b]">
+          Android 15+ (ARM64). MIT open source. Zero telemetry.
+          <a href="https://github.com/tnfssc/aato/releases" target="_blank" rel="noopener noreferrer"
+             class="ml-1 underline decoration-base-content/25 underline-offset-4 transition-colors hover:text-base-content hover:decoration-base-content">
+            Stable &amp; Nightly
+          </a>
+          <span class="mx-1.5 opacity-40">·</span>
+          <a href="#film"
+             class="underline decoration-base-content/25 underline-offset-4 transition-colors hover:text-base-content hover:decoration-base-content">
+            Watch 30s film
+          </a>
+        </p>
+      </div>
+
+      <!-- Right: Live Interactive Aato Phone Simulator -->
+      <div class="flex flex-col items-center lg:col-span-6 lg:items-end">
+        <div id="phone-demo-root" class="flex flex-col items-center">
+          <div class="phone-chassis relative w-[316px] rounded-[48px] p-[10px] select-none sm:w-[334px]">
+            <!-- Power button -->
+            <span aria-hidden="true" class="absolute -right-[2px] top-[124px] h-12 w-[3px] rounded-r bg-[#2b2d34]"></span>
+            <!-- Interactive Hardware Volume-Down Kill Switch! -->
+            <button type="button" id="hw-kill-btn" class="hw-kill-btn" title="Hardware Volume-Down Kill Switch — click to emergency-stop all tasks" aria-label="Hardware Volume-Down Kill Switch"></button>
+
+            <div id="phone-screen" class="relative h-[636px] w-full overflow-hidden rounded-[39px] bg-[#09090d] text-[#f4f4f7]">
+
+              <!-- Autoplay ghost finger indicator -->
+              <div id="autoplay-dot" class="autoplay-dot" aria-hidden="true"></div>
+
+              <!-- Android Status Bar -->
+              <div class="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-6 pt-3.5 pb-2 text-[11px] font-medium text-white/85">
+                <span>9:41</span>
+                <span class="h-[17px] w-[17px] rounded-full bg-black ring-1 ring-white/10" aria-hidden="true"></span>
+                <span class="flex items-center gap-1.5" aria-hidden="true">
+                  <svg class="h-3 w-3" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M1 11.5h2V14H1v-2.5zm3.5-2.5h2V14h-2V9zm3.5-3h2V14H8V6zm3.5-3h2V14h-2V3z"/>
+                  </svg>
+                  <span class="inline-block h-[10px] w-[18px] rounded-[3px] border border-current p-[1px]">
+                    <span class="block h-full w-4/5 rounded-[1px] bg-[#34d399]"></span>
+                  </span>
+                </span>
+              </div>
+
+              <!-- VIEW A: Aato Main Chat & Tool Stream -->
+              <div id="view-chat" class="spring-transform absolute inset-0 flex flex-col pt-11">
+                <!-- Top App Bar -->
+                <div class="flex items-center justify-between px-4 pb-3 border-b border-white/[0.07]">
+                  <div class="flex items-center gap-2.5">
+                    <button type="button" id="btn-open-chats" aria-label="Open chats"
+                            class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#15161d] text-white/80 hover:bg-white/10">
+                      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h11M4 17h16"/></svg>
+                    </button>
+                    <div>
+                      <div id="active-thread-title" class="text-[14px] font-semibold leading-tight text-white">Aato</div>
+                      <div id="agent-subtitle" class="flex items-center gap-1.5 font-code text-[10px] text-[#34d399]">
+                        <span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+                        <span>Claude Sonnet · Ready</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" id="btn-open-brain" aria-label="Open Brain hub"
+                            class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#15161d] text-white/80 hover:bg-white/10">
+                      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg>
+                    </button>
+                    <button type="button" id="btn-open-settings" aria-label="Open Settings & MCP"
+                            class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#15161d] text-white/80 hover:bg-white/10">
+                      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Messages Stream -->
+                <div id="chat-stream" class="sim-scroll flex-1 overflow-y-auto px-4 pt-4 pb-28 space-y-3">
+                  <!-- Populated dynamically -->
+                </div>
+
+                <!-- Quick Prompt Suggestions + Floating Glass Composer -->
+                <div class="absolute inset-x-0 bottom-0 z-20 px-3 pb-4 pt-3" style="background: linear-gradient(180deg, rgba(9,9,13,0) 0%, rgba(9,9,13,0.95) 36%, #09090d 100%);">
+                  <div id="prompt-chips" class="sim-scroll mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+                    <button type="button" data-preset="goa" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-[#34d399]/50 hover:text-white">Split Goa bills</button>
+                    <button type="button" data-preset="flight" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-[#fbbf24]/50 hover:text-white">Check flight</button>
+                    <button type="button" data-preset="mcp" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-white/30 hover:text-white">Start MCP</button>
+                  </div>
+                  <form id="sim-composer-form" class="obsidian-glass flex h-[44px] items-center gap-2 rounded-full pr-1.5 pl-3.5">
+                    <input id="sim-composer-input" type="text" autocomplete="off" placeholder="Ask Aato to use your phone…"
+                           class="min-w-0 flex-1 appearance-none border-0 bg-transparent text-[12px] text-white placeholder-white/40 shadow-none outline-none focus:border-0 focus:outline-none focus:ring-0" style="border:0;outline:none;box-shadow:none;" />
+                    <button type="submit" id="sim-send-btn" aria-label="Send prompt"
+                            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#09090d] transition-transform active:scale-95">
+                      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <!-- VIEW B: Live App Control (Splitwise Mock + Auto-Rickshaw Edge Orb + Ripples) -->
+              <div id="view-app" class="spring-transform pointer-events-none absolute inset-0 z-25 flex flex-col bg-[#0d0f15] px-4 pt-12 pb-6 opacity-0">
+                <div class="flex items-center justify-between pb-3">
+                  <div>
+                    <div class="font-code text-[9.5px] tracking-wider text-[#34d399] uppercase">Splitwise · Accessibility Control</div>
+                    <div class="font-display text-[19px] font-semibold text-white">Goa Villa 2026</div>
+                  </div>
+                  <button type="button" id="btn-back-to-chat" class="rounded-full border border-white/12 bg-[#161822] px-2.5 py-1 text-[10.5px] font-medium text-white/80 hover:bg-white/10">
+                    Return
+                  </button>
+                </div>
+
+                <div class="rounded-2xl border border-white/10 bg-[#141620] p-4">
+                  <div class="font-code text-[10px] text-white/45">NEW EXPENSE · FROM SMS RECEIPT</div>
+                  <div class="mt-1 font-display text-[30px] font-bold leading-none text-[#fbbf24]">₹7,350</div>
+                  <div class="mt-1.5 text-[11.5px] text-white/70">Beach House Villa · Paid by You</div>
+                </div>
+
+                <div class="mt-3 divide-y divide-white/6 rounded-2xl border border-white/10 bg-[#141620] px-4 text-[12px]">
+                  <div class="flex justify-between py-2.5"><span>You</span><span class="font-code text-[#34d399]">₹2,450</span></div>
+                  <div class="flex justify-between py-2.5"><span>Rohan</span><span class="font-code text-[#fbbf24]">owes ₹2,450</span></div>
+                  <div class="flex justify-between py-2.5"><span>Meera</span><span class="font-code text-[#fbbf24]">owes ₹2,450</span></div>
+                </div>
+
+                <button type="button" id="app-split-btn" class="mt-3.5 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors">
+                  Split equally · ₹2,450 each
+                </button>
+                <button type="button" id="app-send-btn" class="mt-2 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors">
+                  Send split requests
+                </button>
+
+                <div class="mt-auto rounded-xl border border-white/8 bg-[#12141c] px-3 py-2 font-code text-[10px] text-white/60">
+                  <span id="app-driver-log">tap_node("Split equally") · ready</span>
+                </div>
+
+                <!-- Floating Auto-Rickshaw Edge Orb (tapping returns to Aato) -->
+                <button type="button" id="floating-orb" title="Aato floating edge orb — tap to open chat"
+                        class="absolute right-1.5 top-[260px] z-35 flex h-11 w-11 items-center justify-center rounded-full border border-[#34d399]/60 bg-[#11131b] shadow-[0_8px_22px_rgba(0,0,0,0.6),0_0_18px_rgba(52,211,153,0.4)] transition-transform hover:scale-105">
+                  <svg viewBox="0 0 108 108" class="h-8 w-8" aria-hidden="true">
+                    <path fill="#FBBF24" d="M54,11.5 C30,11.5 20,19.8 17.2,36.2 L14.8,53.2 L93.2,53.2 L90.8,36.2 C88,19.8 78,11.5 54,11.5 Z"/>
+                    <path fill="#11131B" d="M54,21.5 C68.8,21.5 77.2,26.2 79,36.4 L80.8,48.2 L27.2,48.2 L29,36.4 C30.8,26.2 39.2,21.5 54,21.5 Z"/>
+                    <path fill="#10B981" d="M14.8,56 L93.2,56 L91.4,68.2 C89.8,78.4 81.8,84.4 71.2,84.4 L36.8,84.4 C26.2,84.4 18.2,78.4 16.6,68.2 Z"/>
+                    <circle cx="54" cy="70.2" r="9.5" fill="#0B0D12"/>
+                    <circle cx="54" cy="70.2" r="6.8" fill="#FFFBEB"/>
+                  </svg>
+                </button>
+              </div>
+
+              <!-- OVERLAY: ask() Approval Sheet -->
+              <div id="ask-overlay" class="spring-transform pointer-events-none absolute inset-0 z-40 flex flex-col justify-end bg-black/62 p-3 opacity-0">
+                <div id="ask-card" class="spring-transform rounded-[26px] border border-white/14 bg-[#14151c] p-4 shadow-2xl" style="transform: translate3d(0, 120%, 0);">
+                  <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20"></div>
+                  <div class="font-code text-[10px] font-semibold tracking-wider text-[#fbbf24] uppercase">ask() · Approval required</div>
+                  <div id="ask-title" class="mt-1 font-display text-[17px] font-semibold text-white">Send split requests?</div>
+                  <p id="ask-body" class="mt-1 text-[11.5px] leading-relaxed text-white/65">
+                    Aato paused before notifying Rohan &amp; Meera for ₹2,450 each in Splitwise.
+                  </p>
+                  <div class="mt-4 grid grid-cols-2 gap-2">
+                    <button type="button" id="btn-ask-deny" class="h-10 rounded-xl border border-white/12 bg-[#1c1e28] text-[12px] font-semibold text-white/90 hover:bg-white/10">Deny</button>
+                    <button type="button" id="btn-ask-approve" class="h-10 rounded-xl bg-white text-[12px] font-semibold text-[#09090d] hover:bg-white/90">Approve</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- DRAWER LEFT: Chats Drawer (Swipe right from middle!) -->
+              <div id="chats-overlay" class="spring-transform pointer-events-none absolute inset-0 z-42 flex bg-black/55 opacity-0">
+                <div id="chats-panel" class="spring-transform flex h-full w-[78%] flex-col border-r border-white/10 bg-[#101117] px-3.5 pt-12 pb-5" style="transform: translate3d(-100%, 0, 0);">
+                  <div class="flex items-center justify-between pb-3">
+                    <span class="font-display text-[16px] font-semibold text-white">Chats</span>
+                    <button type="button" id="btn-new-chat" class="rounded-full bg-white/10 px-2.5 py-1 text-[10.5px] font-medium text-white hover:bg-white/20">+ New</button>
+                  </div>
+                  <div id="chats-list" class="space-y-1.5 text-[12px]">
+                    <button type="button" data-thread="goa" class="flex w-full flex-col rounded-xl border border-white/14 bg-[#1a1c26] px-3 py-2.5 text-left">
+                      <span class="font-medium text-white">Goa Villa Split</span>
+                      <span class="text-[10px] text-[#34d399]">Splitwise · ₹7,350</span>
+                    </button>
+                    <button type="button" data-thread="flight" class="flex w-full flex-col rounded-xl border border-white/6 bg-[#14151c] px-3 py-2.5 text-left hover:bg-white/8">
+                      <span class="font-medium text-white/90">IndiGo 6E-412 Check-in</span>
+                      <span class="text-[10px] text-white/45">Calendar · Tomorrow 08:15</span>
+                    </button>
+                    <button type="button" data-thread="mcp" class="flex w-full flex-col rounded-xl border border-white/6 bg-[#14151c] px-3 py-2.5 text-left hover:bg-white/8">
+                      <span class="font-medium text-white/90">Laptop MCP Session</span>
+                      <span class="text-[10px] text-white/45">Tailscale · 17 tools</span>
+                    </button>
+                  </div>
+                  <div class="mt-auto text-[10.5px] text-white/40">Swipe right from anywhere on screen to open Chats.</div>
+                </div>
+              </div>
+
+              <!-- DRAWER RIGHT: Brain Hub (Swipe left from middle!) -->
+              <div id="brain-overlay" class="spring-transform pointer-events-none absolute inset-0 z-42 flex justify-end bg-black/55 opacity-0">
+                <div id="brain-panel" class="spring-transform flex h-full w-[82%] flex-col border-l border-white/10 bg-[#101117] px-3.5 pt-12 pb-5" style="transform: translate3d(100%, 0, 0);">
+                  <div class="pb-3">
+                    <div class="font-display text-[16px] font-semibold text-white">Brain Hub</div>
+                    <div class="text-[10.5px] text-white/50">/memory · Routines · Ledger</div>
+                  </div>
+                  <div class="space-y-2 text-[11.5px]">
+                    <div class="rounded-2xl border border-white/8 bg-[#161720] p-3">
+                      <div class="font-code text-[10px] text-[#34d399]">/memory/goa-trip.md</div>
+                      <div class="mt-1 text-white/75">Villa deposit ₹7,350 · Split 3 ways (You, Rohan, Meera). Flight 6E-412 BLR→GOI.</div>
+                    </div>
+                    <div class="rounded-2xl border border-white/8 bg-[#161720] p-3">
+                      <div class="flex items-center justify-between">
+                        <span class="font-medium text-white">Morning Brief Routine</span>
+                        <span class="rounded-full bg-[#10b981]/20 px-2 py-0.5 text-[9.5px] font-semibold text-[#34d399]">08:00</span>
+                      </div>
+                      <div class="mt-1 text-[10.5px] text-white/50">Summarizes unread alerts &amp; calendar via notify()</div>
+                    </div>
+                    <div class="rounded-2xl border border-white/8 bg-[#161720] p-3">
+                      <div class="font-code text-[10px] text-[#fbbf24]">ALERT LEDGER · 12 CAPTURED</div>
+                      <div class="mt-1 text-[10.5px] text-white/65">• HDFC UPI: ₹7,350 paid to Beach House<br/>• IndiGo: Web check-in open for 6E-412</div>
+                    </div>
+                  </div>
+                  <div class="mt-auto text-[10.5px] text-white/40">Swipe left from anywhere on screen to open Brain.</div>
+                </div>
+              </div>
+
+              <!-- BOTTOM SHEET: Settings, Remote Control (MCP) & Release Channels -->
+              <div id="settings-overlay" class="spring-transform pointer-events-none absolute inset-0 z-44 flex flex-col justify-end bg-black/58 opacity-0">
+                <div id="settings-sheet" class="spring-transform max-h-[84%] overflow-y-auto sim-scroll rounded-t-[28px] border-t border-white/14 bg-[#121319] px-4 pt-2.5 pb-6" style="transform: translate3d(0, 100%, 0);">
+                  <div id="settings-handle" class="mx-auto mb-3 h-1 w-9 cursor-grab rounded-full bg-white/25"></div>
+                  <div class="font-display text-[17px] font-semibold text-white">Settings &amp; Remote MCP</div>
+                  <div class="text-[11px] text-white/50">Swipe down anywhere to close</div>
+
+                  <!-- Embedded MCP Server Card -->
+                  <div class="mt-3.5 rounded-2xl border border-white/10 bg-[#171821] p-3.5">
+                    <div class="flex items-center justify-between">
+                      <div>
+                        <div class="text-[12.5px] font-semibold text-white">Remote Control (MCP)</div>
+                        <div id="mcp-status-sub" class="font-code text-[10px] text-[#34d399]">● Live · 17 tools · Bearer Auth</div>
+                      </div>
+                      <button type="button" id="toggle-mcp-btn" class="flex h-6 w-11 items-center rounded-full bg-[#10b981] p-0.5 transition-colors">
+                        <span id="toggle-mcp-knob" class="h-5 w-5 translate-x-5 rounded-full bg-[#09090d] transition-transform"></span>
+                      </button>
+                    </div>
+                    <div class="mt-2.5 divide-y divide-white/6 font-code text-[10.5px]">
+                      <div class="flex justify-between py-1.5"><span class="text-white/55">Tailscale</span><span class="text-[#34d399]">100.84.12.9:8765</span></div>
+                      <div class="flex justify-between py-1.5"><span class="text-white/55">HTTPS Tunnel</span><span id="tunnel-url-text" class="text-[#fbbf24]">aato.loca.lt/mcp</span></div>
+                    </div>
+                    <button type="button" id="btn-ping-mcp" class="mt-2.5 h-8 w-full rounded-xl border border-white/10 bg-white/6 font-code text-[10.5px] font-medium text-white hover:bg-white/12">
+                      Send test MCP tool call →
+                    </button>
+                  </div>
+
+                  <!-- Release Channel & In-App Updater Card -->
+                  <div class="mt-3 rounded-2xl border border-white/10 bg-[#171821] p-3.5">
+                    <div class="flex items-center justify-between">
+                      <div>
+                        <div class="text-[12.5px] font-semibold text-white">Release channel</div>
+                        <div id="sim-channel-sub" class="text-[10.5px] text-white/55">Installed v1.1.0 · Signed stable</div>
+                      </div>
+                      <span id="sim-update-dot" class="h-2 w-2 rounded-full bg-[#34d399]"></span>
+                    </div>
+                    <div class="mt-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/8 bg-[#0e0f14] p-1 text-[11px] font-medium">
+                      <button type="button" data-channel="stable" class="rounded-lg bg-[#232531] py-1.5 text-white">Stable</button>
+                      <button type="button" data-channel="nightly" class="rounded-lg py-1.5 text-white/55 hover:text-white">Nightly</button>
+                    </div>
+                    <div id="sim-update-msg" class="mt-2 text-[10.5px] font-medium text-[#34d399]">✓ Up to date · v1.1.0</div>
+                    <button type="button" id="btn-sim-update" class="mt-2 h-8 w-full rounded-xl border border-white/12 bg-[#232531] text-[11px] font-semibold text-white hover:bg-white/14">
+                      Check for updates
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Floating Toast (Kill Switch / MCP Ping / Action Status) -->
+              <div id="sim-toast" class="spring-transform pointer-events-none absolute inset-x-4 top-12 z-50 flex justify-center opacity-0 -translate-y-2">
+                <div id="sim-toast-pill" class="obsidian-glass inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-medium text-white">
+                  <span id="sim-toast-dot" class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+                  <span id="sim-toast-text">Ready</span>
+                </div>
+              </div>
+
+              <!-- Gesture Home Bar -->
+              <div class="pointer-events-none absolute inset-x-0 bottom-1.5 z-50 flex justify-center">
+                <span class="h-[3.5px] w-24 rounded-full bg-white/22"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tactile Demo Controls -->
+          <div class="mt-5 flex flex-col items-center gap-2.5">
+            <div class="join rounded-full border border-[#dde0e7] bg-base-200 p-1 shadow-xs" role="group" aria-label="Try Aato flows">
+              <button type="button" data-demo="goa" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
+                Run task
+              </button>
+              <button type="button" data-demo="ask" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
+                ask() guard
+              </button>
+              <button type="button" data-demo="mcp" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
+                MCP &amp; Nightly
+              </button>
+              <button type="button" data-demo="kill" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#b91c1c] hover:bg-[#fee2e2]">
+                Kill switch
+              </button>
+            </div>
+            <div class="flex items-center gap-2 text-center text-xs text-[#575d6b]">
+              <p id="demo-status">Try it — type a prompt, swipe sideways for Chats/Brain, or hit the Volume-Down button.</p>
+              <button type="button" id="replay-demo-btn" class="hidden shrink-0 font-medium text-base-content underline decoration-base-content/30 underline-offset-3 hover:decoration-base-content">
+                Replay
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 30-Second Launch Film -->
+    <section id="film" class="border-t border-[#e2e5ec] py-14 lg:py-20">
+      <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
+            See it in motion.
+          </h2>
+          <p class="mt-3 max-w-[48ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
+            30 seconds of Aato — live screen navigation, floating Auto-Rickshaw orb, ask() approvals, Volume-Down kill switch, and remote MCP control.
+          </p>
+        </div>
+        <a href="demo.mp4" download="aato-launch-trailer.mp4"
+           class="btn btn-sm self-start border border-[#dde0e7] bg-base-200 font-medium text-base-content hover:border-base-content/25 sm:self-auto">
+          Download MP4
+        </a>
+      </div>
+      <div class="mt-7 overflow-hidden rounded-[26px] border border-[#dde0e7] bg-[#060609] shadow-lg">
+        <video class="block aspect-video w-full" controls playsinline preload="metadata" poster="poster.jpg">
+          <source src="demo.mp4" type="video/mp4" />
+        </video>
+      </div>
+    </section>
+
+    <!-- Capabilities -->
+    <section id="capabilities" class="border-t border-[#e2e5ec] py-16 lg:py-24">
+      <div class="grid gap-10 lg:grid-cols-12 lg:gap-12">
+        <div class="lg:col-span-4">
+          <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
+            An agent that lives on your device.
+          </h2>
+          <p class="mt-4 max-w-[34ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
+            No cloud relay. No screen-streaming servers. Just your API key, Android's Accessibility tree, and a local Unix shell.
+          </p>
+        </div>
+
+        <div class="lg:col-span-8">
+          <dl class="divide-y divide-[#eceef3] rounded-3xl bg-base-200 px-6 sm:px-8">
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/>
+                </svg>
+                <span>Live Screen Control</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Reads structured Accessibility nodes across any Android app, taps, types, scrolls, and opens apps — with optional touch ripples and a floating Auto-Rickshaw orb.
+              </dd>
+            </div>
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+                </svg>
+                <span>Unix Shell &amp; Local Connectors</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Sandboxed <span class="font-code text-[0.88em]">/system/bin/sh</span> over persistent <span class="font-code text-[0.88em]">/memory/</span> markdown notes, plus strictly opt-in Notification Ledger, Calendar, Contacts, and SMS readers.
+              </dd>
+            </div>
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
+                </svg>
+                <span>Embedded MCP Server</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Expose 17 phone tools over Streamable HTTP (JSON-RPC 2.0) to Claude Code, Codex, or any desktop agent across LAN Wi-Fi, Tailscale, ADB, or a 1-tap HTTPS tunnel.
+              </dd>
+            </div>
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z"/><path d="m9.5 12 1.8 1.8 3.5-3.8"/>
+                </svg>
+                <span>ask() &amp; Hardware Kill Switch</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Aato yields before payments, logins, or irreversible sends so you tap Approve or Deny — and pressing Volume-Down instantly halts every running agent and MCP server.
+              </dd>
+            </div>
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
+                </svg>
+                <span>7 Providers &amp; Nightly Updater</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Native SSE streaming for OpenCode Go/Zen, OpenRouter, OpenAI, Anthropic, Gemini, and custom endpoints — plus an in-app Stable/Nightly self-updater with SHA-256 checks.
+              </dd>
+            </div>
+
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- Trust is the Product -->
+    <section id="trust" class="border-t border-[#e2e5ec] py-16 lg:py-24">
+      <div class="max-w-xl">
+        <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
+          Agents are guests.
+        </h2>
+        <p class="mt-4 text-[0.95rem] leading-[1.65] text-[#575d6b]">
+          Hard privacy boundaries enforced in native Android code before a single token leaves your device.
+        </p>
+      </div>
+
+      <div class="mt-10 grid gap-6 lg:grid-cols-12">
+        <div class="rounded-3xl bg-base-200 p-7 sm:p-9 lg:col-span-7">
+          <h3 class="font-display text-xl font-semibold tracking-tight text-base-content">Built in</h3>
+          <ul class="mt-6 space-y-5">
+            <li>
+              <div class="font-medium text-base-content">Password &amp; sensitive-node redaction</div>
+              <p class="mt-1 text-[0.925rem] leading-[1.6] text-[#4b515e]">
+                Android <span class="font-code text-[0.85em]">isPassword</span> and <span class="font-code text-[0.85em]">ACCESSIBILITY_DATA_SENSITIVE</span> fields are hard-masked before serialization.
+              </p>
+            </li>
+            <li>
+              <div class="font-medium text-base-content">Password managers &amp; authenticators blocked</div>
+              <p class="mt-1 text-[0.925rem] leading-[1.6] text-[#4b515e]">
+                Bitwarden, 1Password, KeePass, Google Authenticator, and Aegis are denylisted at the PolicyGuard layer.
+              </p>
+            </li>
+            <li>
+              <div class="font-medium text-base-content">Android Keystore AES-256-GCM</div>
+              <p class="mt-1 text-[0.925rem] leading-[1.6] text-[#4b515e]">
+                Every LLM API key and MCP Bearer token is encrypted in hardware-backed Android Keystore.
+              </p>
+            </li>
+            <li>
+              <div class="font-medium text-base-content">Multi-chat, routines &amp; triage</div>
+              <p class="mt-1 text-[0.925rem] leading-[1.6] text-[#4b515e]">
+                Swipe right for parallel chat threads, swipe left for Brain Hub, and hold Power to summon Aato over any app.
+              </p>
+            </li>
+          </ul>
+        </div>
+
+        <div class="rounded-3xl bg-[#e7e9ef] p-7 sm:p-9 lg:col-span-5">
+          <h3 class="font-display text-xl font-semibold tracking-tight text-base-content">Left out</h3>
+          <ul class="mt-6 space-y-4 text-[0.925rem] leading-[1.6] text-[#404551]">
+            <li class="flex items-start gap-3">
+              <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/45" aria-hidden="true"></span>
+              <span>Cloud accounts, subscriptions, or proxy backends</span>
+            </li>
+            <li class="flex items-start gap-3">
+              <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/45" aria-hidden="true"></span>
+              <span>Analytics, telemetry, or crash trackers</span>
+            </li>
+            <li class="flex items-start gap-3">
+              <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/45" aria-hidden="true"></span>
+              <span>Silent background payments or unapproved sends</span>
+            </li>
+            <li class="flex items-start gap-3">
+              <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/45" aria-hidden="true"></span>
+              <span>Opaque closed-source binaries</span>
+            </li>
+            <li class="flex items-start gap-3">
+              <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/45" aria-hidden="true"></span>
+              <span>Mandatory root or Shizuku just to get started</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pricing (parody: every tier is $0, just like bone.sharath.page) -->
+    <section id="pricing" class="border-t border-[#e2e5ec] py-16 lg:py-24">
+      <div class="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+        <div class="max-w-lg">
+          <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
+            Pricing
+          </h2>
+          <p class="mt-3 text-[0.95rem] leading-[1.65] text-[#575d6b]">
+            Bring your own LLM key. Pay us nothing.
+          </p>
+        </div>
+
+        <div class="join self-start rounded-full border border-[#dde0e7] bg-base-200 p-1 sm:self-auto" role="group" aria-label="Billing period">
+          <button type="button" data-billing="mo" aria-pressed="true"
+                  class="btn btn-xs join-item rounded-full border-0 bg-primary px-3.5 font-medium text-primary-content">
+            Monthly
+          </button>
+          <button type="button" data-billing="yr" aria-pressed="false"
+                  class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3.5 font-medium text-[#575d6b] hover:bg-base-100 hover:text-base-content">
+            Yearly (save $0)
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-10 grid gap-6 lg:grid-cols-3">
+        <!-- Starter -->
+        <div class="flex flex-col justify-between rounded-3xl bg-base-200 p-7 sm:p-8">
+          <div>
+            <h3 class="font-display text-lg font-semibold tracking-tight text-base-content">Starter</h3>
+            <p class="mt-1.5 min-h-[2.75rem] text-[0.875rem] leading-relaxed text-[#575d6b]">
+              For people whose thumbs deserve a break.
+            </p>
+            <div class="mt-6 flex items-baseline gap-1.5">
+              <span class="font-display text-[2.75rem] font-semibold leading-none tracking-[-0.03em] text-base-content">$0</span>
+              <span data-billing-unit class="text-sm text-[#575d6b]">/ month</span>
+            </div>
+            <ul class="mt-7 space-y-3 border-t border-[#eceef3] pt-6 text-[0.9rem] text-[#404551]">
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Unlimited local runs</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>7 LLM providers (BYO key)</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Screen control + Unix shell</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Volume-Down kill switch</span></li>
+            </ul>
+          </div>
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+             target="_blank" rel="noopener noreferrer"
+             class="btn mt-8 h-11 min-h-0 w-full border border-[#dde0e7] bg-base-100 text-[0.9rem] font-medium text-base-content hover:border-base-content/25 hover:bg-base-300">
+            Download APK
+          </a>
+        </div>
+
+        <!-- Pro -->
+        <div class="flex flex-col justify-between rounded-3xl bg-primary p-7 text-primary-content sm:p-8">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-display text-lg font-semibold tracking-tight text-white">Pro</h3>
+              <span class="rounded-full bg-white/14 px-2.5 py-0.5 text-[11px] font-medium text-white/90">Most popular</span>
+            </div>
+            <p class="mt-1.5 min-h-[2.75rem] text-[0.875rem] leading-relaxed text-white/65">
+              For power users who want the exact same APK.
+            </p>
+            <div class="mt-6 flex items-baseline gap-1.5">
+              <span class="font-display text-[2.75rem] font-semibold leading-none tracking-[-0.03em] text-white">$0</span>
+              <span data-billing-unit class="text-sm text-white/60">/ month</span>
+            </div>
+            <ul class="mt-7 space-y-3 border-t border-white/12 pt-6 text-[0.9rem] text-white/85">
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-white/65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Everything in Starter</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-white/65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Literally the exact same APK</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-white/65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Built-in MCP server &amp; HTTPS tunnel</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-white/65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Stable &amp; Nightly in-app updates</span></li>
+            </ul>
+          </div>
+          <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+             target="_blank" rel="noopener noreferrer"
+             class="btn mt-8 h-11 min-h-0 w-full border-0 bg-white text-[0.9rem] font-medium text-[#0d0d10] hover:bg-white/90">
+            Upgrade for $0
+          </a>
+        </div>
+
+        <!-- Enterprise -->
+        <div class="flex flex-col justify-between rounded-3xl bg-[#e7e9ef] p-7 sm:p-8">
+          <div>
+            <h3 class="font-display text-lg font-semibold tracking-tight text-base-content">Enterprise</h3>
+            <p class="mt-1.5 min-h-[2.75rem] text-[0.875rem] leading-relaxed text-[#4f5563]">
+              For orgs that require a tier named Enterprise.
+            </p>
+            <div class="mt-6 flex items-baseline gap-1.5">
+              <span class="font-display text-[2.75rem] font-semibold leading-none tracking-[-0.03em] text-base-content">$0</span>
+              <span data-billing-unit class="text-sm text-[#4f5563]">/ month</span>
+            </div>
+            <ul class="mt-7 space-y-3 border-t border-black/8 pt-6 text-[0.9rem] text-[#3a3f4b]">
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Everything in Pro</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Full Kotlin source under MIT</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Pure-JVM :core harness tests</span></li>
+              <li class="flex items-start gap-2.5"><svg class="mt-1 h-4 w-4 shrink-0 text-base-content/55" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>No mandatory sales call</span></li>
+            </ul>
+          </div>
+          <a href="https://github.com/tnfssc/aato/releases"
+             target="_blank" rel="noopener noreferrer"
+             class="btn mt-8 h-11 min-h-0 w-full border border-black/12 bg-base-200 text-[0.9rem] font-medium text-base-content hover:border-base-content/25 hover:bg-base-200">
+            Skip sales, get APK
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section id="install" class="border-t border-[#e2e5ec] py-16 lg:py-24">
+      <div class="rounded-[28px] bg-primary p-8 text-primary-content sm:p-12">
+        <div class="grid items-center gap-8 lg:grid-cols-12">
+          <div class="lg:col-span-7">
+            <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-white sm:text-[2.25rem]">
+              Get Aato
+            </h2>
+            <p class="mt-3 max-w-[46ch] text-[0.95rem] leading-[1.65] text-white/70">
+              Install the signed Android 15+ APK directly, switch between Stable and Nightly right inside Settings, or track releases with Obtainium.
+            </p>
+          </div>
+          <div class="flex flex-wrap gap-3 lg:col-span-5 lg:justify-end">
+            <a href="https://github.com/tnfssc/aato/releases/latest/download/aato-v1.1.0.apk"
+               target="_blank" rel="noopener noreferrer"
+               class="btn btn-lg h-12 min-h-0 border-0 bg-white px-6 text-[0.9375rem] font-medium text-[#0d0d10] hover:bg-white/90">
+              Download APK
+            </a>
+            <a href="https://github.com/tnfssc/aato/releases"
+               target="_blank" rel="noopener noreferrer"
+               class="btn btn-lg h-12 min-h-0 border border-white/20 bg-white/10 px-5 text-[0.9375rem] font-medium text-white hover:border-white/35 hover:bg-white/15">
+              Nightly Releases
+            </a>
+          </div>
+        </div>
+
+        <div class="collapse collapse-arrow mt-8 rounded-2xl border border-white/12 bg-white/[0.04]">
+          <input type="checkbox" aria-label="Show MCP and build from source instructions" />
+          <div class="collapse-title py-4 text-sm font-medium text-white/90">
+            Connect via MCP or build from source
+          </div>
+          <div class="collapse-content text-sm text-white/75">
+            <p class="mb-3 max-w-[64ch] text-[0.875rem] leading-relaxed text-white/65">
+              Enable <b>Settings → Remote Control (MCP)</b> on your phone, then point any MCP client at your Tailscale, LAN, or HTTPS tunnel URL:
+            </p>
+            <pre class="overflow-x-auto rounded-xl bg-black/45 p-4 font-code text-[0.8125rem] leading-relaxed text-[#e6e8ed]"><code># Connect Claude Code to your Android phone
+claude mcp add --transport http aato https://&lt;your-aato-endpoint&gt;/mcp \
+  --header "Authorization: Bearer &lt;your-aato-token&gt;"
+
+# Or build Aato from source (JDK 21 + Android SDK 36)
+git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
+./gradlew :core:test :app:assembleRelease</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="mx-auto max-w-[1120px] px-5 pt-4 pb-12 sm:px-8">
+    <div class="flex flex-col items-start justify-between gap-3 border-t border-[#e2e5ec] pt-6 text-[0.8125rem] text-[#575d6b] sm:flex-row sm:items-center">
+      <span>Aato is open source (MIT). Zero telemetry, zero cloud middleman.</span>
+      <div class="flex items-center gap-5">
+        <a href="https://github.com/tnfssc/aato/releases" target="_blank" rel="noopener noreferrer" class="hover:text-base-content">Releases</a>
+        <a href="https://github.com/tnfssc/aato" target="_blank" rel="noopener noreferrer" class="hover:text-base-content">GitHub</a>
+        <a href="https://bone.sharath.page/" target="_blank" rel="noopener noreferrer" class="hover:text-base-content">Bone</a>
+        <a href="https://aato.sharath.page/" class="hover:text-base-content">aato.sharath.page</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Interactive Aato Phone Simulator + Interruptible Autoplay -->
+  <script>
+    (() => {
+      const demoRoot = document.getElementById("phone-demo-root");
+      const phoneScreen = document.getElementById("phone-screen");
+      const autoplayDot = document.getElementById("autoplay-dot");
+      const hwKillBtn = document.getElementById("hw-kill-btn");
+      const viewChat = document.getElementById("view-chat");
+      const viewApp = document.getElementById("view-app");
+      const chatStream = document.getElementById("chat-stream");
+      const composerForm = document.getElementById("sim-composer-form");
+      const composerInput = document.getElementById("sim-composer-input");
+      const activeThreadTitle = document.getElementById("active-thread-title");
+      const agentSubtitle = document.getElementById("agent-subtitle");
+      const appSplitBtn = document.getElementById("app-split-btn");
+      const appSendBtn = document.getElementById("app-send-btn");
+      const appDriverLog = document.getElementById("app-driver-log");
+      const askOverlay = document.getElementById("ask-overlay");
+      const askCard = document.getElementById("ask-card");
+      const askTitle = document.getElementById("ask-title");
+      const askBody = document.getElementById("ask-body");
+      const chatsOverlay = document.getElementById("chats-overlay");
+      const chatsPanel = document.getElementById("chats-panel");
+      const brainOverlay = document.getElementById("brain-overlay");
+      const brainPanel = document.getElementById("brain-panel");
+      const settingsOverlay = document.getElementById("settings-overlay");
+      const settingsSheet = document.getElementById("settings-sheet");
+      const toggleMcpBtn = document.getElementById("toggle-mcp-btn");
+      const toggleMcpKnob = document.getElementById("toggle-mcp-knob");
+      const mcpStatusSub = document.getElementById("mcp-status-sub");
+      const simChannelSub = document.getElementById("sim-channel-sub");
+      const simUpdateMsg = document.getElementById("sim-update-msg");
+      const simUpdateDot = document.getElementById("sim-update-dot");
+      const btnSimUpdate = document.getElementById("btn-sim-update");
+      const simToast = document.getElementById("sim-toast");
+      const simToastText = document.getElementById("sim-toast-text");
+      const simToastDot = document.getElementById("sim-toast-dot");
+      const demoStatus = document.getElementById("demo-status");
+      const replayDemoBtn = document.getElementById("replay-demo-btn");
+
+      let mode = "chat"; // chat | app | ask | chats | brain | settings
+      let mcpLive = true;
+      let channel = "stable";
+      let runToken = 0;
+      let autoplaying = false;
+      let autoplayToken = 0;
+      let toastTimer = null;
+      const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      function setStatus(txt) { demoStatus.textContent = txt; }
+
+      function setAgentState(text, color = "#34d399") {
+        agentSubtitle.innerHTML = `<span class="h-1.5 w-1.5 rounded-full" style="background:${color}"></span><span>${text}</span>`;
+        agentSubtitle.style.color = color;
+      }
+
+      function showToast(text, color = "#34d399") {
+        clearTimeout(toastTimer);
+        simToastText.textContent = text;
+        simToastDot.style.background = color;
+        simToast.style.opacity = "1";
+        simToast.style.transform = "translate3d(0, 0, 0)";
+        toastTimer = setTimeout(() => {
+          simToast.style.opacity = "0";
+          simToast.style.transform = "translate3d(0, -8px, 0)";
+        }, 3200);
+      }
+
+      function spawnRipple(x, y) {
+        const el = document.createElement("div");
+        el.className = "sim-ripple";
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        viewApp.appendChild(el);
+        setTimeout(() => el.remove(), 700);
+      }
+
+      function setMode(next) {
+        mode = next;
+        viewApp.style.opacity = (next === "app" || next === "ask") ? "1" : "0";
+        viewApp.style.pointerEvents = (next === "app" || next === "ask") ? "auto" : "none";
+
+        askOverlay.style.opacity = next === "ask" ? "1" : "0";
+        askOverlay.style.pointerEvents = next === "ask" ? "auto" : "none";
+        askCard.style.transform = next === "ask" ? "translate3d(0, 0, 0)" : "translate3d(0, 120%, 0)";
+
+        chatsOverlay.style.opacity = next === "chats" ? "1" : "0";
+        chatsOverlay.style.pointerEvents = next === "chats" ? "auto" : "none";
+        chatsPanel.style.transform = next === "chats" ? "translate3d(0, 0, 0)" : "translate3d(-100%, 0, 0)";
+
+        brainOverlay.style.opacity = next === "brain" ? "1" : "0";
+        brainOverlay.style.pointerEvents = next === "brain" ? "auto" : "none";
+        brainPanel.style.transform = next === "brain" ? "translate3d(0, 0, 0)" : "translate3d(100%, 0, 0)";
+
+        settingsOverlay.style.opacity = next === "settings" ? "1" : "0";
+        settingsOverlay.style.pointerEvents = next === "settings" ? "auto" : "none";
+        settingsSheet.style.transform = next === "settings" ? "translate3d(0, 0, 0)" : "translate3d(0, 100%, 0)";
+      }
+
+      function appendBubble(html, kind = "agent") {
+        const div = document.createElement("div");
+        if (kind === "user") {
+          div.className = "ml-auto max-w-[85%] rounded-2xl rounded-br-md border border-white/12 bg-[#1c1e29] px-3.5 py-2.5 text-[12px] leading-relaxed text-white";
+        } else if (kind === "tool") {
+          div.className = "flex items-center gap-2 rounded-xl border border-white/8 bg-[#12131a] px-3 py-2 font-code text-[10.5px] text-white/80";
+        } else if (kind === "success") {
+          div.className = "rounded-2xl border border-[#34d399]/30 bg-[#10b981]/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-[#d1fae5]";
+        } else if (kind === "warn") {
+          div.className = "rounded-2xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-[#ffe4e6]";
+        } else {
+          div.className = "max-w-[92%] rounded-2xl rounded-bl-md border border-white/8 bg-[#14151d] px-3.5 py-2.5 text-[12px] leading-relaxed text-white/88";
+        }
+        div.innerHTML = html;
+        chatStream.appendChild(div);
+        chatStream.scrollTop = chatStream.scrollHeight;
+        return div;
+      }
+
+      function resetChat(greeting = true) {
+        chatStream.innerHTML = "";
+        activeThreadTitle.textContent = "Aato";
+        setAgentState("Claude Sonnet · Ready");
+        if (greeting) {
+          appendBubble(
+            `<div class="font-medium text-white">Ready on your device.</div><div class="mt-1 text-[11px] text-white/60">Tap a chip below, type any task, or swipe sideways for Chats &amp; Brain.</div>`,
+            "agent"
+          );
+        }
+      }
+
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      async function runScenario(type, customPrompt = null) {
+        const tok = ++runToken;
+        setMode("chat");
+        hwKillBtn.classList.add("armed");
+        appSplitBtn.className = "mt-3.5 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors";
+        appSendBtn.className = "mt-2 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors";
+
+        if (type === "flight") {
+          activeThreadTitle.textContent = "IndiGo 6E-412";
+          appendBubble("Check tomorrow's flight & set a reminder.", "user");
+          setAgentState("Running tools…", "#fbbf24");
+          await sleep(360); if (tok !== runToken) return;
+          appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span><span>read_calendar("tomorrow")</span>`, "tool");
+          await sleep(480); if (tok !== runToken) return;
+          appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#fbbf24]"></span><span>read_notifications("IndiGo")</span>`, "tool");
+          await sleep(520); if (tok !== runToken) return;
+          appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span><span>shell · echo "6E-412 08:15" >> /memory/trips.md</span>`, "tool");
+          await sleep(460); if (tok !== runToken) return;
+          appendBubble(`<b>IndiGo 6E-412</b> departs tomorrow at <b>08:15</b> (Terminal 1, Gate 14). Saved to <span class="font-code">/memory/trips.md</span> and scheduled a 06:00 <span class="font-code">notify()</span> alert.`, "success");
+          setAgentState("Claude Sonnet · Done");
+          hwKillBtn.classList.remove("armed");
+          return;
+        }
+
+        if (type === "mcp") {
+          setMode("settings");
+          setStatus("Embedded MCP server live — toggle tunnel or switch to Nightly channel.");
+          hwKillBtn.classList.remove("armed");
+          return;
+        }
+
+        if (type === "custom" && customPrompt) {
+          appendBubble(customPrompt.replace(/</g, "&lt;"), "user");
+          setAgentState("Thinking…", "#fbbf24");
+          await sleep(420); if (tok !== runToken) return;
+          appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span><span>get_screen_tree() · 42 nodes (passwords masked)</span>`, "tool");
+          await sleep(520); if (tok !== runToken) return;
+          appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#fbbf24]"></span><span>shell · ls /memory/</span>`, "tool");
+          await sleep(520); if (tok !== runToken) return;
+          appendBubble(`Handled locally on-device with zero cloud relay. Want to test live app control + <span class="font-code">ask()</span>? Tap <b>Split Goa bills</b>.`, "success");
+          setAgentState("Claude Sonnet · Ready");
+          hwKillBtn.classList.remove("armed");
+          return;
+        }
+
+        // Default flagship scenario: Goa Villa Bill Split -> Live App Control -> ask() Guard
+        activeThreadTitle.textContent = "Goa Villa Split";
+        appendBubble("Split our Goa villa bills from my receipts.", "user");
+        setAgentState("Running tools…", "#fbbf24");
+        await sleep(380); if (tok !== runToken) return;
+        appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span><span>shell · grep -i goa /memory/goa-trip.md</span>`, "tool");
+        await sleep(480); if (tok !== runToken) return;
+        appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#fbbf24]"></span><span>read_sms("HDFC UPI ₹7,350")</span>`, "tool");
+        await sleep(480); if (tok !== runToken) return;
+        appendBubble(`<span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span><span>open_app("Splitwise")</span>`, "tool");
+        await sleep(450); if (tok !== runToken) return;
+
+        setMode("app");
+        setStatus("Aato is navigating Splitwise — watch the touch ripples.");
+        appDriverLog.textContent = 'tap_node("Split equally · ₹2,450 each")';
+        await sleep(360); if (tok !== runToken) return;
+        spawnRipple(156, 396);
+        appSplitBtn.className = "mt-3.5 h-10 w-full rounded-xl bg-[#34d399] text-[12px] font-semibold text-[#06140e] transition-colors";
+        await sleep(620); if (tok !== runToken) return;
+
+        appDriverLog.textContent = 'PolicyGuard: irreversible send → ask()';
+        spawnRipple(156, 444);
+        await sleep(320); if (tok !== runToken) return;
+
+        askTitle.textContent = "Send split requests?";
+        askBody.textContent = "Aato paused before notifying Rohan & Meera for ₹2,450 each in Splitwise.";
+        setMode("ask");
+        setAgentState("Waiting for approval…", "#fbbf24");
+        setStatus("Guests ask first — tap Approve or Deny inside the phone.");
+      }
+
+      function handleAskDecision(approved) {
+        runToken += 1;
+        hwKillBtn.classList.remove("armed");
+        if (approved) {
+          appSendBtn.className = "mt-2 h-10 w-full rounded-xl bg-[#34d399] text-[12px] font-semibold text-[#06140e] transition-colors";
+          setMode("chat");
+          appendBubble(`✓ Approved. Sent <b>₹2,450</b> split requests to Rohan &amp; Meera in Splitwise and logged to <span class="font-code">/memory/goa-trip.md</span>.`, "success");
+          setAgentState("Claude Sonnet · Done");
+          showToast("Split sent · ₹2,450 each", "#34d399");
+          setStatus("Approved! Try swiping right for Chats, left for Brain, or tapping ⚙.");
+        } else {
+          setMode("chat");
+          appendBubble(`Aborted safely before sending. Nothing was posted to Splitwise.`, "warn");
+          setAgentState("Claude Sonnet · Aborted", "#fb7185");
+          showToast("Action denied — aborted safely", "#fb7185");
+          setStatus("Denied safely. No action was executed.");
+        }
+      }
+
+      function triggerKillSwitch() {
+        stopAutoplay(true);
+        runToken += 1;
+        mcpLive = false;
+        renderMcpToggle();
+        hwKillBtn.classList.remove("armed");
+        setMode("chat");
+        appendBubble(`<b>Volume-Down Kill Switch triggered.</b> Halted active agent run &amp; stopped embedded MCP server immediately.`, "warn");
+        setAgentState("Stopped by hardware key", "#fb7185");
+        showToast("Kill Switch · Everything stopped", "#fb7185");
+        setStatus("Hardware Volume-Down killed all agent & MCP execution instantly.");
+      }
+
+      function renderMcpToggle() {
+        toggleMcpBtn.className = mcpLive
+          ? "flex h-6 w-11 items-center rounded-full bg-[#10b981] p-0.5 transition-colors"
+          : "flex h-6 w-11 items-center rounded-full bg-white/15 p-0.5 transition-colors";
+        toggleMcpKnob.className = mcpLive
+          ? "h-5 w-5 translate-x-5 rounded-full bg-[#09090d] transition-transform"
+          : "h-5 w-5 translate-x-0 rounded-full bg-white/75 transition-transform";
+        mcpStatusSub.textContent = mcpLive ? "● Live · 17 tools · Bearer Auth" : "○ Stopped · Press toggle to start";
+        mcpStatusSub.style.color = mcpLive ? "#34d399" : "rgba(255,255,255,0.45)";
+      }
+
+      function renderChannel(chosen, checkNow = false) {
+        channel = chosen;
+        document.querySelectorAll("[data-channel]").forEach((btn) => {
+          const on = btn.dataset.channel === chosen;
+          btn.className = on
+            ? "rounded-lg bg-[#232531] py-1.5 text-white"
+            : "rounded-lg py-1.5 text-white/55 hover:text-white";
+        });
+        simChannelSub.textContent = chosen === "nightly"
+          ? "Installed v1.1.0 · Nightly builds from main"
+          : "Installed v1.1.0 · Signed stable";
+
+        if (checkNow) {
+          simUpdateMsg.textContent = "Checking GitHub Releases…";
+          simUpdateMsg.style.color = "rgba(255,255,255,0.65)";
+          simUpdateDot.style.background = "#fbbf24";
+          setTimeout(() => {
+            if (chosen === "nightly") {
+              simUpdateMsg.textContent = "New Nightly ready: v1.1.1-nightly1 · 3.1 MB";
+              simUpdateMsg.style.color = "#f4f4f7";
+              simUpdateDot.style.background = "#fbbf24";
+              btnSimUpdate.textContent = "Update to v1.1.1-nightly1";
+            } else {
+              simUpdateMsg.textContent = "✓ Up to date · v1.1.0";
+              simUpdateMsg.style.color = "#34d399";
+              simUpdateDot.style.background = "#34d399";
+              btnSimUpdate.textContent = "Check for updates";
+            }
+          }, 420);
+        }
+      }
+
+      // Wire buttons & interactions
+      document.getElementById("btn-open-chats").addEventListener("click", () => setMode("chats"));
+      document.getElementById("btn-open-brain").addEventListener("click", () => setMode("brain"));
+      document.getElementById("btn-open-settings").addEventListener("click", () => setMode("settings"));
+      document.getElementById("btn-back-to-chat").addEventListener("click", () => setMode("chat"));
+      document.getElementById("floating-orb").addEventListener("click", () => {
+        setMode("chat");
+        showToast("Returned via Auto-Rickshaw orb", "#34d399");
+      });
+      document.getElementById("btn-ask-approve").addEventListener("click", () => handleAskDecision(true));
+      document.getElementById("btn-ask-deny").addEventListener("click", () => handleAskDecision(false));
+      hwKillBtn.addEventListener("click", triggerKillSwitch);
+
+      chatsOverlay.addEventListener("click", (e) => { if (e.target === chatsOverlay) setMode("chat"); });
+      brainOverlay.addEventListener("click", (e) => { if (e.target === brainOverlay) setMode("chat"); });
+      settingsOverlay.addEventListener("click", (e) => { if (e.target === settingsOverlay) setMode("chat"); });
+      document.getElementById("settings-handle").addEventListener("click", () => setMode("chat"));
+
+      document.getElementById("btn-new-chat").addEventListener("click", () => {
+        resetChat(true);
+        setMode("chat");
+        showToast("Started new chat thread", "#34d399");
+      });
+      document.querySelectorAll("[data-thread]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          resetChat(false);
+          runScenario(btn.dataset.thread);
+        });
+      });
+
+      document.querySelectorAll("[data-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => runScenario(btn.dataset.preset));
+      });
+
+      composerForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const q = composerInput.value.trim();
+        if (!q) return;
+        composerInput.value = "";
+        runScenario("custom", q);
+      });
+
+      toggleMcpBtn.addEventListener("click", () => {
+        mcpLive = !mcpLive;
+        renderMcpToggle();
+        showToast(mcpLive ? "MCP server started (17 tools)" : "MCP server stopped", mcpLive ? "#34d399" : "#fb7185");
+      });
+      document.getElementById("btn-ping-mcp").addEventListener("click", () => {
+        if (!mcpLive) {
+          showToast("Start MCP server first", "#fb7185");
+          return;
+        }
+        showToast('MCP ← tap_node("Confirm") · 200 OK (14ms)', "#34d399");
+      });
+      document.querySelectorAll("[data-channel]").forEach((btn) => {
+        btn.addEventListener("click", () => renderChannel(btn.dataset.channel, true));
+      });
+      btnSimUpdate.addEventListener("click", () => {
+        if (channel === "nightly" && btnSimUpdate.textContent.includes("Update to")) {
+          showToast("Verified SHA-256 · Launching installer…", "#34d399");
+          btnSimUpdate.textContent = "Installer opened ✓";
+        } else {
+          renderChannel(channel, true);
+        }
+      });
+
+      // Mid-screen horizontal swipe gestures (Chats right / Brain left) + swipe-down on Settings
+      let swipe = null;
+      phoneScreen.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("input, button")) return;
+        swipe = { x: e.clientX, y: e.clientY };
+      });
+      phoneScreen.addEventListener("pointerup", (e) => {
+        if (!swipe) return;
+        const dx = e.clientX - swipe.x;
+        const dy = e.clientY - swipe.y;
+        swipe = null;
+        if (mode === "chat" && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx > 0) setMode("chats");
+          else setMode("brain");
+        } else if (mode === "settings" && dy > 48 && Math.abs(dy) > Math.abs(dx)) {
+          setMode("chat");
+        } else if (mode === "chats" && dx < -40) {
+          setMode("chat");
+        } else if (mode === "brain" && dx > 40) {
+          setMode("chat");
+        }
+      });
+
+      // Tactile controls below phone
+      document.querySelectorAll("[data-demo]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          stopAutoplay(true);
+          const d = btn.dataset.demo;
+          if (d === "goa") { resetChat(false); runScenario("goa"); }
+          else if (d === "ask") { setMode("ask"); setStatus("Tap Approve or Deny to test Aato's policy guardrail."); }
+          else if (d === "mcp") { setMode("settings"); renderChannel("nightly", true); setStatus("Switch Stable/Nightly or send a live MCP ping."); }
+          else if (d === "kill") { triggerKillSwitch(); }
+        });
+      });
+
+      // Interruptible Ghost-Finger Autoplay
+      function stopAutoplay(silent = false) {
+        if (!autoplaying) return;
+        autoplaying = false;
+        autoplayToken += 1;
+        autoplayDot.style.opacity = "0";
+        autoplayDot.classList.remove("is-pressed");
+        replayDemoBtn.classList.remove("hidden");
+        if (!silent) setStatus("Your turn — tap a chip, swipe sideways, or try the Volume-Down kill switch.");
+      }
+
+      ["pointerdown", "touchstart", "keydown"].forEach((evt) => {
+        demoRoot.addEventListener(evt, (e) => {
+          if (e.target && e.target.id === "replay-demo-btn") return;
+          stopAutoplay(false);
+        }, { capture: true, passive: true });
+      });
+
+      async function moveFinger(x, y, press = false) {
+        autoplayDot.style.opacity = "1";
+        autoplayDot.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${press ? 0.84 : 1})`;
+        autoplayDot.classList.toggle("is-pressed", press);
+        await sleep(press ? 190 : 480);
+      }
+
+      async function startAutoplay() {
+        if (prefersReducedMotion) return;
+        autoplaying = true;
+        const myTok = ++autoplayToken;
+        replayDemoBtn.classList.add("hidden");
+        resetChat(true);
+        setMode("chat");
+        setStatus("Auto-demo running — touch anywhere on the phone to take over.");
+
+        await sleep(700); if (myTok !== autoplayToken) return;
+        await moveFinger(68, 554, false); if (myTok !== autoplayToken) return;
+        await moveFinger(68, 554, true); if (myTok !== autoplayToken) return;
+        await moveFinger(68, 554, false); if (myTok !== autoplayToken) return;
+        autoplayDot.style.opacity = "0";
+
+        // Run flagship Splitwise + ask() flow
+        runScenario("goa");
+        await sleep(3400); if (myTok !== autoplayToken) return;
+
+        // Ghost finger taps Approve on ask() sheet
+        await moveFinger(230, 566, false); if (myTok !== autoplayToken) return;
+        await moveFinger(230, 566, true); if (myTok !== autoplayToken) return;
+        handleAskDecision(true);
+        await moveFinger(230, 566, false); if (myTok !== autoplayToken) return;
+
+        await sleep(1100); if (myTok !== autoplayToken) return;
+        // Open Settings & MCP + switch to Nightly
+        await moveFinger(286, 66, false); if (myTok !== autoplayToken) return;
+        await moveFinger(286, 66, true); if (myTok !== autoplayToken) return;
+        setMode("settings");
+        await moveFinger(286, 66, false); if (myTok !== autoplayToken) return;
+        await sleep(700); if (myTok !== autoplayToken) return;
+        await moveFinger(224, 512, false); if (myTok !== autoplayToken) return;
+        await moveFinger(224, 512, true); if (myTok !== autoplayToken) return;
+        renderChannel("nightly", true);
+        await moveFinger(224, 512, false); if (myTok !== autoplayToken) return;
+        autoplayDot.style.opacity = "0";
+
+        await sleep(2200); if (myTok !== autoplayToken) return;
+        setMode("chat");
+        autoplaying = false;
+        replayDemoBtn.classList.remove("hidden");
+        setStatus("Try it yourself — type a prompt, swipe sideways, or hit Volume-Down.");
+      }
+
+      replayDemoBtn.addEventListener("click", () => startAutoplay());
+
+      // Parody pricing toggle (Monthly vs Yearly save $0)
+      document.querySelectorAll("[data-billing]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const isYr = btn.dataset.billing === "yr";
+          document.querySelectorAll("[data-billing]").forEach((b) => {
+            const on = b === btn;
+            b.setAttribute("aria-pressed", String(on));
+            b.className = on
+              ? "btn btn-xs join-item rounded-full border-0 bg-primary px-3.5 font-medium text-primary-content"
+              : "btn btn-xs join-item rounded-full border-0 bg-transparent px-3.5 font-medium text-[#575d6b] hover:bg-base-100 hover:text-base-content";
+          });
+          document.querySelectorAll("[data-billing-unit]").forEach((el) => {
+            el.textContent = isYr ? "/ year" : "/ month";
+          });
+        });
+      });
+
+      resetChat(true);
+      renderMcpToggle();
+      renderChannel("stable", false);
+      setTimeout(() => startAutoplay(), 550);
+    })();
+  </script>
+</body>
+</html>

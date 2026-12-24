@@ -2,6 +2,7 @@
 .idea/
 .kotlin/
 .agents/
+.cloudflare/
 .tmp/
 design/
 dist/

@@ -10,6 +10,9 @@
 </p>
 
 <p align="center">
+  <a href="https://aato.sharath.page/">
+    <img src="https://img.shields.io/badge/Live%20Demo-aato.sharath.page-FBBF24?style=flat-square&labelColor=15151A" alt="Live Demo" />
+  </a>
   <a href="https://github.com/tnfssc/aato/releases/latest">
     <img src="https://img.shields.io/github/v/release/tnfssc/aato?style=flat-square&color=34D399&labelColor=15151A" alt="Latest Release" />
   </a>

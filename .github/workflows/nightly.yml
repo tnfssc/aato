@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "web/**"
+      - "cloudflare.config.ts"
+      - ".github/workflows/deploy-web.yml"
+      - "README.md"
   workflow_dispatch:
 
 permissions:
