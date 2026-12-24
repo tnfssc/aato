@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -17,7 +18,7 @@ val keystoreProps = Properties().apply {
 val releaseKeystorePath = System.getenv("AATO_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
 val releaseKeystoreFile = releaseKeystorePath
     ?.takeIf { it.isNotBlank() }
-    ?.let { path -> java.io.File(path).takeIf { it.isAbsolute } ?: rootProject.file(path) }
+    ?.let { path -> File(path).takeIf { it.isAbsolute } ?: rootProject.file(path) }
     ?.takeIf { it.isFile }
 
 android {
