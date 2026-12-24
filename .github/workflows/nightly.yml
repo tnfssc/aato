@@ -8,6 +8,7 @@ on:
       - "web/**"
       - "cloudflare.config.ts"
       - ".github/workflows/deploy-web.yml"
+      - ".github/workflows/release.yml"
       - "README.md"
   workflow_dispatch:
 
