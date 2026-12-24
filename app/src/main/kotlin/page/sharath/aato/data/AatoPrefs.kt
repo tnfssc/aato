@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import page.sharath.aato.core.McpServer
 import page.sharath.aato.core.McpTunnelClient
 import page.sharath.aato.core.ProviderClient
+import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
@@ -290,6 +291,15 @@ class AatoPrefs(context: Context) {
         get() = prefs.getBoolean("mcp_allow_shell", true)
         set(v) {
             prefs.edit().putBoolean("mcp_allow_shell", v).apply()
+            bump()
+        }
+
+    var updateChannel: String
+        get() = UpdateChecker.normalizeChannel(
+            prefs.getString("update_channel", UpdateChecker.CHANNEL_STABLE),
+        )
+        set(v) {
+            prefs.edit().putString("update_channel", UpdateChecker.normalizeChannel(v)).apply()
             bump()
         }
 

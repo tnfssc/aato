@@ -1,0 +1,114 @@
+name: Nightly APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+# Shared release concurrency group ensures Nightly and Stable releases NEVER race.
+concurrency:
+  group: aato-release
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Guard against racing builds or stable-tagged commits
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 1. Skip if this exact commit is already tagged with a release tag (stable or nightly)
+          if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "Commit HEAD is already tagged as a release — skipping nightly."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 2. Skip if another Nightly APK or Release APK workflow is already in progress
+          OTHER_ACTIVE=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --status in_progress \
+            --json databaseId,workflowName \
+            --jq "[.[] | select((.workflowName == \"Nightly APK\" or .workflowName == \"Release APK\") and .databaseId != ${{ github.run_id }})] | length")
+          if [ "${OTHER_ACTIVE:-0}" -gt 0 ]; then
+            echo "Another release/nightly build is already running ($OTHER_ACTIVE) — skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        if: steps.guard.outputs.should_build == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.guard.outputs.should_build == 'true'
+
+      - name: Run core unit tests
+        if: steps.guard.outputs.should_build == 'true'
+        run: ./gradlew :core:test
+
+      - name: Resolve monotonic Obtainium-native nightly version
+        if: steps.guard.outputs.should_build == 'true'
+        id: ver
+        run: |
+          git fetch --tags --force
+          EXISTING=$(git tag -l | paste -sd, -)
+          eval "$(python3 scripts/version.py nightly --existing-tags "$EXISTING")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved nightly: $TAG ($VERSION_NAME / $VERSION_CODE)"
+
+      - name: Decode release keystore
+        if: steps.guard.outputs.should_build == 'true'
+        id: sign
+        env:
+          AATO_KEYSTORE_B64: ${{ secrets.AATO_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$AATO_KEYSTORE_B64" ]; then
+            echo "$AATO_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aato-release.keystore"
+            echo "keystore_path=$RUNNER_TEMP/aato-release.keystore" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed R8 nightly APK
+        if: steps.guard.outputs.should_build == 'true'
+        env:
+          AATO_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
+          AATO_KEYSTORE_PASSWORD: ${{ secrets.AATO_KEYSTORE_PASSWORD }}
+          AATO_KEY_ALIAS: ${{ secrets.AATO_KEY_ALIAS }}
+          AATO_KEY_PASSWORD: ${{ secrets.AATO_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PaatoVersionName="${{ steps.ver.outputs.version_name }}" \
+            -PaatoVersionCode="${{ steps.ver.outputs.version_code }}"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/aato-v${{ steps.ver.outputs.version_name }}.apk"
+          (cd dist && sha256sum "aato-v${{ steps.ver.outputs.version_name }}.apk" > SHA256SUMS.txt)
+
+      - name: Create nightly tag and publish GitHub Pre-release
+        if: steps.guard.outputs.should_build == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Aato ${{ steps.ver.outputs.tag }}
+          prerelease: true
+          generate_release_notes: true
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/aato-v${{ steps.ver.outputs.version_name }}.apk
+            dist/SHA256SUMS.txt

@@ -84,10 +84,12 @@ import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.BuildConfig
 import page.sharath.aato.core.ProviderClient
+import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoNotificationListener
+import page.sharath.aato.service.AatoUpdater
 import page.sharath.aato.ui.theme.AatoAccent
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
@@ -107,6 +109,11 @@ private val THEME_MODE_OPTIONS = listOf(
     "system" to "System",
     "dark" to "Dark",
     "light" to "Light",
+)
+
+private val UPDATE_CHANNEL_OPTIONS = listOf(
+    UpdateChecker.CHANNEL_STABLE to "Stable",
+    UpdateChecker.CHANNEL_NIGHTLY to "Nightly",
 )
 
 private val CUSTOM_PROTOCOL_OPTIONS = listOf(
@@ -178,6 +185,9 @@ fun SettingsSheet(
     val calEnabled = remember(prefsVersion) { app.prefs.calendarEnabled }
     val smsEnabled = remember(prefsVersion) { app.prefs.smsEnabled }
     val notifsPrefEnabled = remember(prefsVersion) { app.prefs.notificationsEnabled }
+    val updateChannel = remember(prefsVersion) { app.prefs.updateChannel }
+
+    var updateState by remember { mutableStateOf<AatoUpdater.UiState>(AatoUpdater.UiState.Idle) }
 
     var apiKey by remember(provider) { mutableStateOf(app.prefs.getApiKey(provider)) }
     var customBaseUrl by remember { mutableStateOf(app.prefs.customBaseUrl) }
@@ -205,6 +215,10 @@ fun SettingsSheet(
                     PackageManager.PERMISSION_GRANTED
                 smsGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) ==
                     PackageManager.PERMISSION_GRANTED
+                val pending = updateState
+                if (pending is AatoUpdater.UiState.PermissionNeeded && AatoUpdater.canInstallPackages(ctx)) {
+                    updateState = AatoUpdater.UiState.ReadyToInstall(pending.release, pending.apkFile)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -982,6 +996,307 @@ fun SettingsSheet(
                         TrashIcon(color = iconTint, size = 16.dp)
                     },
                 )
+            }
+        }
+
+        // Section 7 — UPDATES (Release Channel Switcher + In-App Self-Updater)
+        val runUpdateCheck: (String) -> Unit = { channelToCheck ->
+            scope.launch {
+                updateState = AatoUpdater.UiState.Checking
+                val res = runCatching { AatoUpdater.check(channelToCheck) }
+                updateState = res.fold(
+                    onSuccess = { check ->
+                        val latest = check.latest
+                        when {
+                            latest == null -> AatoUpdater.UiState.Error("No builds published on $channelToCheck yet")
+                            check.updateAvailable -> AatoUpdater.UiState.Available(latest)
+                            else -> AatoUpdater.UiState.UpToDate(latest.tagName)
+                        }
+                    },
+                    onFailure = { err ->
+                        AatoUpdater.UiState.Error(err.message ?: "Update check failed")
+                    },
+                )
+            }
+        }
+
+        val runDownloadAndInstall: (UpdateChecker.ReleaseInfo) -> Unit = { release ->
+            scope.launch {
+                updateState = AatoUpdater.UiState.Downloading(release, 0L, release.apkSizeBytes)
+                val res = runCatching {
+                    AatoUpdater.downloadAndVerify(
+                        ctx = ctx,
+                        release = release,
+                        onProgress = { dl, total ->
+                            updateState = AatoUpdater.UiState.Downloading(release, dl, total)
+                        },
+                        onVerifying = {
+                            updateState = AatoUpdater.UiState.Verifying(release)
+                        },
+                    )
+                }
+                res.fold(
+                    onSuccess = { apkFile ->
+                        AatoHaptics.confirm(view)
+                        val launched = AatoUpdater.installApk(ctx, apkFile)
+                        updateState = if (launched) {
+                            AatoUpdater.UiState.ReadyToInstall(release, apkFile)
+                        } else {
+                            AatoUpdater.UiState.PermissionNeeded(release, apkFile)
+                        }
+                    },
+                    onFailure = { err ->
+                        AatoHaptics.reject(view)
+                        updateState = AatoUpdater.UiState.Error(err.message ?: "Download failed")
+                    },
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSectionLabel("UPDATES")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .boneSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        background = AatoColors.Surface,
+                        border = AatoColors.SurfaceBorder,
+                    )
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Version + Channel status row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Release channel",
+                            style = AatoTypography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = AatoColors.Ink,
+                        )
+                        Text(
+                            text = if (updateChannel == UpdateChecker.CHANNEL_NIGHTLY) {
+                                "Installed v${BuildConfig.VERSION_NAME} · Nightly builds from main"
+                            } else {
+                                "Installed v${BuildConfig.VERSION_NAME} · Signed stable releases"
+                            },
+                            style = AatoTypography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            color = AatoColors.SubInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val dotColor = when (updateState) {
+                        is AatoUpdater.UiState.UpToDate -> AatoColors.Emerald
+                        is AatoUpdater.UiState.Available,
+                        is AatoUpdater.UiState.ReadyToInstall,
+                        -> AatoColors.Primary
+                        is AatoUpdater.UiState.Error -> AatoColors.Danger
+                        else -> AatoColors.Muted
+                    }
+                    AatoPulsingDot(
+                        color = dotColor,
+                        pulsing = updateState is AatoUpdater.UiState.Checking ||
+                            updateState is AatoUpdater.UiState.Downloading ||
+                            updateState is AatoUpdater.UiState.Verifying,
+                        size = 7.dp,
+                    )
+                }
+
+                // Stable | Nightly segmented control
+                AatoSegmentedControl(
+                    options = UPDATE_CHANNEL_OPTIONS,
+                    selectedId = updateChannel,
+                    onSelect = { chosen ->
+                        app.prefs.updateChannel = chosen
+                        runUpdateCheck(chosen)
+                    },
+                    modifier = Modifier.testTag("aato_update_channel"),
+                )
+
+                // Live progress / status line
+                val currentUpdate = updateState
+                when (currentUpdate) {
+                    is AatoUpdater.UiState.Downloading -> {
+                        val frac = if (currentUpdate.totalBytes > 0L) {
+                            (currentUpdate.downloadedBytes.toFloat() / currentUpdate.totalBytes.toFloat())
+                                .coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(AatoColors.SurfaceRaised),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction = frac.coerceAtLeast(0.04f))
+                                        .height(5.dp)
+                                        .clip(CircleShape)
+                                        .background(AatoColors.Primary),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Downloading ${currentUpdate.release.tagName}",
+                                    style = AatoTypography.bodySmall,
+                                    color = AatoColors.SubInk,
+                                )
+                                val dlLabel = if (currentUpdate.totalBytes > 0L) {
+                                    "${AatoUpdater.formatSizeMb(currentUpdate.downloadedBytes)} / ${AatoUpdater.formatSizeMb(currentUpdate.totalBytes)}"
+                                } else {
+                                    AatoUpdater.formatSizeMb(currentUpdate.downloadedBytes)
+                                }
+                                Text(
+                                    text = dlLabel,
+                                    style = AatoTypography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                                    color = AatoColors.SubInk,
+                                )
+                            }
+                        }
+                    }
+
+                    is AatoUpdater.UiState.UpToDate -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CheckIcon(color = AatoColors.Emerald, size = 14.dp)
+                            Text(
+                                text = "Up to date · ${currentUpdate.latestTag}",
+                                style = AatoTypography.bodySmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = TABULAR_NUMS,
+                                ),
+                                color = AatoColors.Emerald,
+                            )
+                        }
+                    }
+
+                    is AatoUpdater.UiState.Available -> {
+                        val sizePart = AatoUpdater.formatSizeMb(currentUpdate.release.apkSizeBytes)
+                            .takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                        val kindLabel = if (currentUpdate.release.prerelease) "Nightly" else "Stable"
+                        Text(
+                            text = "New $kindLabel build ready: ${currentUpdate.release.tagName}$sizePart",
+                            style = AatoTypography.bodySmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = TABULAR_NUMS,
+                            ),
+                            color = AatoColors.Ink,
+                        )
+                    }
+
+                    is AatoUpdater.UiState.PermissionNeeded -> {
+                        Text(
+                            text = "Enable \"Allow from this source\" for Aato, then return to install ${currentUpdate.release.tagName}.",
+                            style = AatoTypography.bodySmall,
+                            color = AatoColors.SubInk,
+                        )
+                    }
+
+                    is AatoUpdater.UiState.Error -> {
+                        Text(
+                            text = currentUpdate.message,
+                            style = AatoTypography.bodySmall,
+                            color = AatoColors.Danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    else -> Unit
+                }
+
+                // Action button
+                val busy = currentUpdate is AatoUpdater.UiState.Checking ||
+                    currentUpdate is AatoUpdater.UiState.Downloading ||
+                    currentUpdate is AatoUpdater.UiState.Verifying
+                val isPrimary = currentUpdate is AatoUpdater.UiState.Available ||
+                    currentUpdate is AatoUpdater.UiState.ReadyToInstall ||
+                    currentUpdate is AatoUpdater.UiState.PermissionNeeded
+                val buttonLabel = when (currentUpdate) {
+                    is AatoUpdater.UiState.Idle -> "Check for updates"
+                    is AatoUpdater.UiState.Checking -> "Checking GitHub Releases…"
+                    is AatoUpdater.UiState.UpToDate -> "Check again"
+                    is AatoUpdater.UiState.Available -> {
+                        val sz = AatoUpdater.formatSizeMb(currentUpdate.release.apkSizeBytes)
+                        if (sz.isNotEmpty()) "Update to ${currentUpdate.release.tagName} ($sz)"
+                        else "Update to ${currentUpdate.release.tagName}"
+                    }
+                    is AatoUpdater.UiState.Downloading -> {
+                        val pct = if (currentUpdate.totalBytes > 0L) {
+                            ((currentUpdate.downloadedBytes * 100L) / currentUpdate.totalBytes)
+                                .coerceIn(0L, 100L)
+                        } else {
+                            0L
+                        }
+                        "Downloading… $pct%"
+                    }
+                    is AatoUpdater.UiState.Verifying -> "Verifying SHA-256…"
+                    is AatoUpdater.UiState.PermissionNeeded -> "Allow app installs"
+                    is AatoUpdater.UiState.ReadyToInstall -> "Install ${currentUpdate.release.tagName}"
+                    is AatoUpdater.UiState.Error -> "Retry update check"
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("aato_btn_update_action")
+                        .boneSurface(
+                            shape = RoundedCornerShape(13.dp),
+                            background = if (isPrimary) AatoColors.Primary else AatoColors.SurfaceRaised,
+                            border = if (isPrimary) AatoColors.Primary else AatoColors.SurfaceBorder,
+                        )
+                        .aatoPress(
+                            enabled = !busy,
+                            pressedScale = 0.97f,
+                            haptic = true,
+                            onClick = {
+                                when (val st = updateState) {
+                                    is AatoUpdater.UiState.Available -> runDownloadAndInstall(st.release)
+                                    is AatoUpdater.UiState.PermissionNeeded -> {
+                                        val ok = AatoUpdater.installApk(ctx, st.apkFile)
+                                        if (ok) updateState = AatoUpdater.UiState.ReadyToInstall(st.release, st.apkFile)
+                                    }
+                                    is AatoUpdater.UiState.ReadyToInstall -> {
+                                        if (st.apkFile.isFile) {
+                                            val ok = AatoUpdater.installApk(ctx, st.apkFile)
+                                            if (!ok) updateState = AatoUpdater.UiState.PermissionNeeded(st.release, st.apkFile)
+                                        } else {
+                                            runDownloadAndInstall(st.release)
+                                        }
+                                    }
+                                    else -> runUpdateCheck(updateChannel)
+                                }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = buttonLabel,
+                        style = AatoTypography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = TABULAR_NUMS,
+                        ),
+                        color = if (isPrimary) AatoColors.OnPrimary else AatoColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
