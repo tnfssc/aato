@@ -17,7 +17,9 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -3550,7 +3552,7 @@ class AatoOverlayController(
 
     /**
      * Flat architectural obsidian disc (`#15151C`, crisp `0.75dp` Bone glass rim) bearing Aato's
-     * signature open 255° orbital arc + centered geometric core. Zero allocations in `onDraw()`.
+     * sculpted Indian Auto-Rickshaw (Tuk-Tuk) brand mark. Zero allocations in `onDraw()`.
      */
     private class ObsidianOrbView(
         context: Context,
@@ -3563,8 +3565,14 @@ class AatoOverlayController(
         private var cx = 0f
         private var cy = 0f
         private var discR = 0f
+        private var bezelR = 0f
         private var coreR = 0f
+        private var coreCy = 0f
+        private var glowR = 0f
+        private var wheelRadius = 0f
         private val alertRingRect = RectF()
+        private val wheelRect = RectF()
+        private val mirrorPts = FloatArray(8)
 
         private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -3574,9 +3582,25 @@ class AatoOverlayController(
             style = Paint.Style.STROKE
             strokeWidth = hairlinePx.toFloat()
         }
-        private val archPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val canopyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFBBF24.toInt()
+        }
+        private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = 0xFFF4F4F7.toInt()
+        }
+        private val mirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = 0xFFF4F4F7.toInt()
+        }
+        private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF15151C.toInt()
         }
         private val alertPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -3585,33 +3609,83 @@ class AatoOverlayController(
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-        private val archPath = Path()
-        private var coreCy = 0f
+        private val canopyPath = Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+        }
+        private val cowlPath = Path()
+        private var emeraldGlowShader: RadialGradient? = null
+        private var amberGlowShader: RadialGradient? = null
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             cx = w / 2f
             cy = h / 2f
             discR = minOf(w, h) / 2f - 1.2f * dp
-            val scale = discR / 35f
-            coreR = (5.1f * scale).coerceAtLeast(3.0f * dp)
-            coreCy = cy + (65.6f - 53.5f) * scale
+            val scale = discR / 37f
             fun mx(x: Float) = cx + (x - 54f) * scale
-            fun my(y: Float) = cy + (y - 53.5f) * scale
-            archPath.reset()
-            archPath.moveTo(mx(54.0f), my(32.5f))
-            archPath.cubicTo(mx(57.1f), my(32.5f), mx(59.5f), my(34.4f), mx(60.8f), my(37.6f))
-            archPath.lineTo(mx(72.6f), my(66.8f))
-            archPath.cubicTo(mx(73.7f), my(69.6f), mx(71.7f), my(72.6f), mx(68.7f), my(72.6f))
-            archPath.cubicTo(mx(66.8f), my(72.6f), mx(65.1f), my(71.4f), mx(64.4f), my(69.6f))
-            archPath.lineTo(mx(54.8f), my(45.6f))
-            archPath.cubicTo(mx(54.5f), my(44.8f), mx(53.5f), my(44.8f), mx(53.2f), my(45.6f))
-            archPath.lineTo(mx(43.6f), my(69.6f))
-            archPath.cubicTo(mx(42.9f), my(71.4f), mx(41.2f), my(72.6f), mx(39.3f), my(72.6f))
-            archPath.cubicTo(mx(36.3f), my(72.6f), mx(34.3f), my(69.6f), mx(35.4f), my(66.8f))
-            archPath.lineTo(mx(47.2f), my(37.6f))
-            archPath.cubicTo(mx(48.5f), my(34.4f), mx(50.9f), my(32.5f), mx(54.0f), my(32.5f))
-            archPath.close()
+            fun my(y: Float) = cy + (y - 54.35f) * scale
+
+            bezelR = 5.8f * scale
+            coreR = 3.9f * scale
+            coreCy = my(62.2f)
+            glowR = (discR * 0.65f).coerceAtLeast(1f)
+            wheelRadius = 3.4f * scale
+            mirrorPaint.strokeWidth = 3.4f * scale
+
+            mirrorPts[0] = mx(26.8f)
+            mirrorPts[1] = my(49.8f)
+            mirrorPts[2] = mx(30.8f)
+            mirrorPts[3] = my(52.0f)
+            mirrorPts[4] = mx(81.2f)
+            mirrorPts[5] = my(49.8f)
+            mirrorPts[6] = mx(77.2f)
+            mirrorPts[7] = my(52.0f)
+
+            canopyPath.reset()
+            canopyPath.fillType = Path.FillType.EVEN_ODD
+            canopyPath.moveTo(mx(54.0f), my(29.5f))
+            canopyPath.cubicTo(mx(41.2f), my(29.5f), mx(34.8f), my(34.4f), mx(33.4f), my(43.0f))
+            canopyPath.lineTo(mx(32.0f), my(53.2f))
+            canopyPath.lineTo(mx(76.0f), my(53.2f))
+            canopyPath.lineTo(mx(74.6f), my(43.0f))
+            canopyPath.cubicTo(mx(73.2f), my(34.4f), mx(66.8f), my(29.5f), mx(54.0f), my(29.5f))
+            canopyPath.close()
+            canopyPath.moveTo(mx(54.0f), my(35.8f))
+            canopyPath.cubicTo(mx(62.2f), my(35.8f), mx(66.4f), my(38.4f), mx(67.4f), my(43.8f))
+            canopyPath.lineTo(mx(68.2f), my(50.4f))
+            canopyPath.lineTo(mx(39.8f), my(50.4f))
+            canopyPath.lineTo(mx(40.6f), my(43.8f))
+            canopyPath.cubicTo(mx(41.6f), my(38.4f), mx(45.8f), my(35.8f), mx(54.0f), my(35.8f))
+            canopyPath.close()
+
+            cowlPath.reset()
+            cowlPath.moveTo(mx(32.0f), my(55.2f))
+            cowlPath.lineTo(mx(76.0f), my(55.2f))
+            cowlPath.lineTo(mx(75.5f), my(60.2f))
+            cowlPath.cubicTo(mx(74.9f), my(65.8f), mx(70.6f), my(69.6f), mx(65.0f), my(69.8f))
+            cowlPath.lineTo(mx(43.0f), my(69.8f))
+            cowlPath.cubicTo(mx(37.4f), my(69.6f), mx(33.1f), my(65.8f), mx(32.5f), my(60.2f))
+            cowlPath.close()
+
+            wheelRect.set(mx(49.2f), my(72.4f), mx(58.8f), my(79.2f))
+
+            emeraldGlowShader = RadialGradient(
+                cx,
+                coreCy,
+                glowR,
+                0x3634D399,
+                0x0034D399,
+                Shader.TileMode.CLAMP,
+            )
+            amberGlowShader = RadialGradient(
+                cx,
+                coreCy,
+                glowR,
+                0x48FBBF24,
+                0x00FBBF24,
+                Shader.TileMode.CLAMP,
+            )
+
             val alertR = discR - 2.4f * dp
             alertRingRect.set(cx - alertR, cy - alertR, cx + alertR, cy + alertR)
         }
@@ -3621,6 +3695,10 @@ class AatoOverlayController(
 
             // Flat architectural obsidian disc
             canvas.drawCircle(cx, cy, discR, discPaint)
+
+            // Subtle ambient headlamp glow
+            glowPaint.shader = if (needsYou) amberGlowShader else emeraldGlowShader
+            canvas.drawCircle(cx, coreCy, glowR, glowPaint)
 
             // Crisp 0.75dp Bone glass rim
             rimPaint.color = if (needsYou) 0x88FBBF24.toInt() else 0x28FFFFFF
@@ -3632,11 +3710,14 @@ class AatoOverlayController(
                 canvas.drawArc(alertRingRect, -90f, 360f, false, alertPaint)
             }
 
-            // Sculpted Aato A-arch (unified 1:1 with launcher, splash, header & tile)
-            archPaint.color = 0xFFF4F4F7.toInt()
-            canvas.drawPath(archPath, archPaint)
+            // Sculpted Indian Auto-Rickshaw mark (1:1 with launcher, splash, header & tile)
+            canvas.drawLines(mirrorPts, mirrorPaint)
+            canvas.drawPath(canopyPath, canopyPaint)
+            canvas.drawPath(cowlPath, bodyPaint)
+            canvas.drawRoundRect(wheelRect, wheelRadius, wheelRadius, bodyPaint)
 
-            // Crisp luminous agent core dot
+            // Single central headlamp bezel + luminous Emerald/Amber core dot
+            canvas.drawCircle(cx, coreCy, bezelR, bezelPaint)
             corePaint.color = if (needsYou) 0xFFFBBF24.toInt() else 0xFF34D399.toInt()
             canvas.drawCircle(cx, coreCy, coreR, corePaint)
         }

@@ -118,11 +118,15 @@ class AatoAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
-            event.action == KeyEvent.ACTION_DOWN &&
-            AatoApp.instance.liveState.value.running
+            event.action == KeyEvent.ACTION_DOWN
         ) {
-            AatoAgentService.stopActiveRun(this)
-            return true
+            val agentRunning = AatoApp.instance.liveState.value.running
+            val mcpRunning = AatoMcpService.state.value.running
+            if (agentRunning || mcpRunning) {
+                if (agentRunning) AatoAgentService.stopActiveRun(this)
+                if (mcpRunning) AatoMcpService.stopFromKillSwitch(this)
+                return true
+            }
         }
         return super.onKeyEvent(event)
     }

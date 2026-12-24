@@ -8,6 +8,8 @@ import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import page.sharath.aato.core.McpServer
+import page.sharath.aato.core.McpTunnelClient
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoAccessibilityService
 import java.nio.charset.StandardCharsets
@@ -28,7 +30,10 @@ class AatoPrefs(context: Context) {
         const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
         const val DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MCP_PORT = 7337
     }
+
+    private val mcpTokenLock = Any()
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("aato_prefs_v1", Context.MODE_PRIVATE)
@@ -194,6 +199,97 @@ class AatoPrefs(context: Context) {
         get() = prefs.getString("custom_base_url", "")?.trim().orEmpty()
         set(v) {
             prefs.edit().putString("custom_base_url", v.trim()).apply()
+            bump()
+        }
+
+    var mcpEnabled: Boolean
+        get() = prefs.getBoolean("mcp_enabled", false)
+        set(v) {
+            prefs.edit().putBoolean("mcp_enabled", v).apply()
+            bump()
+        }
+
+    var mcpPort: Int
+        get() = prefs.getInt("mcp_port", DEFAULT_MCP_PORT).coerceIn(1024, 65535)
+        set(v) {
+            prefs.edit().putInt("mcp_port", v.coerceIn(1024, 65535)).apply()
+            bump()
+        }
+
+    var mcpToken: String
+        get() = synchronized(mcpTokenLock) {
+            val raw = prefs.getString("mcp_token", "")?.trim().orEmpty()
+            val decoded = when {
+                raw.isEmpty() -> ""
+                raw.startsWith(ENC_PREFIX) -> decryptValue(raw.removePrefix(ENC_PREFIX)).trim()
+                else -> raw
+            }
+            if (decoded.isNotBlank()) return decoded
+            val generated = McpServer.generateToken()
+            val stored = runCatching { ENC_PREFIX + encryptValue(generated) }.getOrDefault(generated)
+            prefs.edit().putString("mcp_token", stored).apply()
+            generated
+        }
+        set(v) {
+            val trimmed = v.trim()
+            val stored = if (trimmed.isEmpty()) {
+                ""
+            } else {
+                runCatching { ENC_PREFIX + encryptValue(trimmed) }.getOrDefault(trimmed)
+            }
+            synchronized(mcpTokenLock) {
+                prefs.edit().putString("mcp_token", stored).apply()
+            }
+            bump()
+        }
+
+    fun rotateMcpToken(): String {
+        val next = McpServer.generateToken()
+        mcpToken = next
+        return next
+    }
+
+    fun maskedMcpToken(): String {
+        val raw = mcpToken
+        return if (raw.startsWith("aato_")) "aato_••••••••" else "••••••••"
+    }
+
+    var mcpTunnelEnabled: Boolean
+        get() = prefs.getBoolean("mcp_tunnel_enabled", false)
+        set(v) {
+            prefs.edit().putBoolean("mcp_tunnel_enabled", v).apply()
+            bump()
+        }
+
+    var mcpTunnelHost: String
+        get() = prefs.getString("mcp_tunnel_host", McpTunnelClient.DEFAULT_HOST)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: McpTunnelClient.DEFAULT_HOST
+        set(v) {
+            val clean = v.trim().ifBlank { McpTunnelClient.DEFAULT_HOST }
+            prefs.edit().putString("mcp_tunnel_host", clean).apply()
+            bump()
+        }
+
+    var mcpAllowScreen: Boolean
+        get() = prefs.getBoolean("mcp_allow_screen", true)
+        set(v) {
+            prefs.edit().putBoolean("mcp_allow_screen", v).apply()
+            bump()
+        }
+
+    var mcpAllowData: Boolean
+        get() = prefs.getBoolean("mcp_allow_data", true)
+        set(v) {
+            prefs.edit().putBoolean("mcp_allow_data", v).apply()
+            bump()
+        }
+
+    var mcpAllowShell: Boolean
+        get() = prefs.getBoolean("mcp_allow_shell", true)
+        set(v) {
+            prefs.edit().putBoolean("mcp_allow_shell", v).apply()
             bump()
         }
 

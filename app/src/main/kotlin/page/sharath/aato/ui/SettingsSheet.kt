@@ -86,6 +86,7 @@ import page.sharath.aato.BuildConfig
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.ui.theme.AatoAccent
 import page.sharath.aato.ui.theme.AatoColors
@@ -132,6 +133,7 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenModelPicker: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -144,6 +146,7 @@ fun SettingsSheet(
     val prefsVersion by app.prefs.version.collectAsState()
     val a11yConnected by AatoAccessibilityService.connected.collectAsState()
     val notifConnected by AatoNotificationListener.connected.collectAsState()
+    val mcpState by AatoMcpService.state.collectAsState()
 
     var batteryUnrestricted by remember {
         mutableStateOf(
@@ -855,6 +858,24 @@ fun SettingsSheet(
                         border = AatoColors.SurfaceBorder,
                     ),
             ) {
+                SystemActionRow(
+                    title = "Remote Control (MCP)",
+                    subtitle = if (mcpState.running) {
+                        mcpState.endpoints.firstOrNull()?.url ?: "Listening on :${mcpState.port}"
+                    } else {
+                        "Expose Aato tools over LAN, Tailscale, or HTTPS"
+                    },
+                    badge = if (mcpState.running) "On" else null,
+                    onClick = onOpenMcp,
+                    modifier = Modifier.testTag("aato_settings_mcp"),
+                    icon = {
+                        ShareIcon(
+                            color = if (mcpState.running) AatoColors.Emerald else AatoColors.SubInk,
+                            size = 16.dp,
+                        )
+                    },
+                )
+                AatoHairlineDivider(startInset = 50.dp)
                 SystemToggleRow(
                     title = "Floating chat orb",
                     subtitle = if (floatingBubble) {

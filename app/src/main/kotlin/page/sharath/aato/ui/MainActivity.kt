@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.PredictiveBackHandler
@@ -82,6 +83,7 @@ import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTheme
 import kotlin.math.roundToInt
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_SHORTCUT_NEW_CHAT = "page.sharath.aato.action.SHORTCUT_NEW_CHAT"
         const val ACTION_SHORTCUT_ROUTINES = "page.sharath.aato.action.SHORTCUT_ROUTINES"
+        const val EXTRA_OPEN_SHEET = "open_sheet"
 
         @Volatile
         var isForeground: Boolean = false
@@ -127,6 +130,12 @@ class MainActivity : ComponentActivity() {
             ACTION_SHORTCUT_ROUTINES -> {
                 pendingShortcutSheet.value = "routines"
             }
+            else -> {
+                val targetSheet = intent?.getStringExtra(EXTRA_OPEN_SHEET)?.takeIf { it.isNotBlank() }
+                if (targetSheet != null) {
+                    pendingShortcutSheet.value = targetSheet
+                }
+            }
         }
     }
 
@@ -134,6 +143,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleChatIntent(intent)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val agentRunning = AatoApp.instance.liveState.value.running
+            val mcpRunning = AatoMcpService.state.value.running
+            if (agentRunning || mcpRunning) {
+                if (agentRunning) AatoAgentService.stopActiveRun(this)
+                if (mcpRunning) AatoMcpService.stopFromKillSwitch(this)
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onResume() {
@@ -201,12 +223,16 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Continuous Bone Sheet Host stack: "chats", "models", "settings", "memory", "alerts", "routines"
+                // Continuous Bone Sheet Host stack: "chats", "models", "settings", "mcp", "memory", "alerts", "routines"
                 var sheetStack by remember { mutableStateOf<List<String>>(emptyList()) }
                 val shortcutTarget = pendingShortcutSheet.value
                 LaunchedEffect(shortcutTarget) {
                     if (shortcutTarget != null) {
-                        sheetStack = listOf(shortcutTarget)
+                        sheetStack = if (shortcutTarget == "mcp") {
+                            listOf("settings", "mcp")
+                        } else {
+                            listOf(shortcutTarget)
+                        }
                         pendingShortcutSheet.value = null
                     }
                 }
@@ -626,6 +652,19 @@ class MainActivity : ComponentActivity() {
                                                 AatoHaptics.tick(view)
                                                 sheetStack = sheetStack + "models"
                                             },
+                                            onOpenMcp = {
+                                                AatoHaptics.tick(view)
+                                                sheetStack = sheetStack + "mcp"
+                                            },
+                                        )
+
+                                        "mcp" -> McpServerSheet(
+                                            canGoBack = sheetStack.size > 1,
+                                            onBack = {
+                                                AatoHaptics.tick(view)
+                                                sheetStack = sheetStack.dropLast(1)
+                                            },
+                                            onDismiss = { sheetStack = emptyList() },
                                         )
 
                                         "alerts" -> MemorySheet(

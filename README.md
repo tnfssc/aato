@@ -36,11 +36,33 @@ Most mobile AI apps trap you inside a chat box. **Aato** lives across your phone
 - **Stay-in-App Takeover & Floating Drawer** — When an app asks for a password, OTP, or confirmation, Aato floats a compact Takeover Island right over that app so you never lose context. Tap the floating orb from any app to open a frosted multi-chat drawer.
 - **Opt-In Personal Context** — Optionally connect your Notification Ledger (bank debits, bookings, deliveries), Calendar, Contacts, and SMS — all queried locally via Aato's sandboxed `/system/bin/sh` (`toybox`) pipeline over `/memory/`.
 - **Proactive Brain & Routines** — Persistent Markdown memory (`/memory/values.md`, reusable app skills, notes) plus notification-triggered and scheduled routines (`Auto Expense Logger`, `Delivery & Flight Tracker`, `Morning Brief`).
+- **Embedded MCP Server (Remote Control)** — Expose all 17 Aato tools (`phone_snapshot`, `phone_screenshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_open_app`, `phone_shell`, `phone_notifications`, `phone_data`, `memory_*`, `phone_ask_user`) over **Streamable HTTP** (`POST /mcp`) so Claude Code, Codex CLI, Cursor, OpenCode, or T3 Code on your laptop/VPS can drive your phone over **Tailscale**, **Wi-Fi (LAN)**, **USB/ADB**, or a **1-tap Public HTTPS Tunnel** — protected by Bearer auth and the Volume-Down hardware kill switch.
 - **BYOK, 7 Providers, Real SSE Streaming** — OpenCode Go, OpenCode Zen, OpenRouter, OpenAI, Anthropic, Gemini, or any custom endpoint (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Gemini `streamGenerateContent`). Zero telemetry. API keys encrypted in Android Keystore.
 
 <p align="center">
-  <img src="docs/assets/showcase-workflows.png" width="100%" alt="Aato launcher shortcuts, stay-in-app takeover island, triage chats, and Brain hub" />
+  <img src="docs/assets/showcase-workflows.png" width="100%" alt="Aato auto-rickshaw launcher shortcuts, embedded MCP remote control with public HTTPS tunnel, live activity log, and floating orb" />
 </p>
+
+---
+
+## Remote Control via MCP
+
+Enable **Settings → Remote Control (MCP)** to expose Aato's on-device tools to any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "aato": {
+      "url": "http://<phone-tailscale-or-lan-ip>:7337/mcp",
+      "headers": {
+        "Authorization": "Bearer aato_<your-token>"
+      }
+    }
+  }
+}
+```
+
+Tap **Copy MCP JSON** inside Aato for instant setup over **Tailscale**, **Wi-Fi (LAN)**, **USB (`adb forward tcp:7337 tcp:7337`)**, or a **1-tap Public HTTPS Tunnel**. Press **Volume Down** at any time to immediately stop remote execution.
 
 ---
 
