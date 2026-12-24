@@ -3570,13 +3570,20 @@ class AatoOverlayController(
         private var coreCy = 0f
         private var glowR = 0f
         private var wheelRadius = 0f
+        private var mirrorRadius = 0f
+        private var stripeRadius = 0f
+        private var indicatorR = 0f
+        private var leftIndicatorX = 0f
+        private var rightIndicatorX = 0f
         private val alertRingRect = RectF()
         private val wheelRect = RectF()
-        private val mirrorPts = FloatArray(8)
+        private val leftMirrorRect = RectF()
+        private val rightMirrorRect = RectF()
+        private val stripeRect = RectF()
 
         private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xF515151C.toInt()
+            color = 0xF512131A.toInt()
         }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -3589,18 +3596,29 @@ class AatoOverlayController(
             style = Paint.Style.FILL
             color = 0xFFFBBF24.toInt()
         }
-        private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xFFF4F4F7.toInt()
+            color = 0xFF11131B.toInt()
+        }
+        private val cowlPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF10B981.toInt()
         }
         private val mirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = 0xFFF4F4F7.toInt()
+            style = Paint.Style.FILL
+            color = 0xFFE4E4EA.toInt()
+        }
+        private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFDE047.toInt()
+        }
+        private val wheelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF272A35.toInt()
         }
         private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xFF15151C.toInt()
+            color = 0xFF0B0D12.toInt()
         }
         private val alertPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -3609,9 +3627,8 @@ class AatoOverlayController(
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-        private val canopyPath = Path().apply {
-            fillType = Path.FillType.EVEN_ODD
-        }
+        private val canopyPath = Path()
+        private val windshieldPath = Path()
         private val cowlPath = Path()
         private var emeraldGlowShader: RadialGradient? = null
         private var amberGlowShader: RadialGradient? = null
@@ -3621,53 +3638,53 @@ class AatoOverlayController(
             cx = w / 2f
             cy = h / 2f
             discR = minOf(w, h) / 2f - 1.2f * dp
-            val scale = discR / 37f
+            val scale = discR / 56f
             fun mx(x: Float) = cx + (x - 54f) * scale
-            fun my(y: Float) = cy + (y - 54.35f) * scale
+            fun my(y: Float) = cy + (y - 54.5f) * scale
 
-            bezelR = 5.8f * scale
-            coreR = 3.9f * scale
-            coreCy = my(62.2f)
+            bezelR = 10.2f * scale
+            coreR = 7.4f * scale
+            coreCy = my(70.2f)
             glowR = (discR * 0.65f).coerceAtLeast(1f)
-            wheelRadius = 3.4f * scale
-            mirrorPaint.strokeWidth = 3.4f * scale
+            wheelRadius = 5.5f * scale
+            mirrorRadius = 4.2f * scale
+            stripeRadius = 1.7f * scale
+            indicatorR = 3.6f * scale
+            leftIndicatorX = mx(28.0f)
+            rightIndicatorX = mx(80.0f)
 
-            mirrorPts[0] = mx(26.8f)
-            mirrorPts[1] = my(49.8f)
-            mirrorPts[2] = mx(30.8f)
-            mirrorPts[3] = my(52.0f)
-            mirrorPts[4] = mx(81.2f)
-            mirrorPts[5] = my(49.8f)
-            mirrorPts[6] = mx(77.2f)
-            mirrorPts[7] = my(52.0f)
+            leftMirrorRect.set(mx(8.5f), my(42.5f), mx(20.0f), my(51.0f))
+            rightMirrorRect.set(mx(88.0f), my(42.5f), mx(99.5f), my(51.0f))
+            stripeRect.set(mx(18.0f), my(56.0f), mx(90.0f), my(59.4f))
 
             canopyPath.reset()
-            canopyPath.fillType = Path.FillType.EVEN_ODD
-            canopyPath.moveTo(mx(54.0f), my(29.5f))
-            canopyPath.cubicTo(mx(41.2f), my(29.5f), mx(34.8f), my(34.4f), mx(33.4f), my(43.0f))
-            canopyPath.lineTo(mx(32.0f), my(53.2f))
-            canopyPath.lineTo(mx(76.0f), my(53.2f))
-            canopyPath.lineTo(mx(74.6f), my(43.0f))
-            canopyPath.cubicTo(mx(73.2f), my(34.4f), mx(66.8f), my(29.5f), mx(54.0f), my(29.5f))
+            canopyPath.moveTo(mx(54.0f), my(11.5f))
+            canopyPath.cubicTo(mx(30.0f), my(11.5f), mx(20.0f), my(19.8f), mx(17.2f), my(36.2f))
+            canopyPath.lineTo(mx(14.8f), my(53.2f))
+            canopyPath.lineTo(mx(93.2f), my(53.2f))
+            canopyPath.lineTo(mx(90.8f), my(36.2f))
+            canopyPath.cubicTo(mx(88.0f), my(19.8f), mx(78.0f), my(11.5f), mx(54.0f), my(11.5f))
             canopyPath.close()
-            canopyPath.moveTo(mx(54.0f), my(35.8f))
-            canopyPath.cubicTo(mx(62.2f), my(35.8f), mx(66.4f), my(38.4f), mx(67.4f), my(43.8f))
-            canopyPath.lineTo(mx(68.2f), my(50.4f))
-            canopyPath.lineTo(mx(39.8f), my(50.4f))
-            canopyPath.lineTo(mx(40.6f), my(43.8f))
-            canopyPath.cubicTo(mx(41.6f), my(38.4f), mx(45.8f), my(35.8f), mx(54.0f), my(35.8f))
-            canopyPath.close()
+
+            windshieldPath.reset()
+            windshieldPath.moveTo(mx(54.0f), my(21.5f))
+            windshieldPath.cubicTo(mx(68.8f), my(21.5f), mx(77.2f), my(26.2f), mx(79.0f), my(36.4f))
+            windshieldPath.lineTo(mx(80.8f), my(48.2f))
+            windshieldPath.lineTo(mx(27.2f), my(48.2f))
+            windshieldPath.lineTo(mx(29.0f), my(36.4f))
+            windshieldPath.cubicTo(mx(30.8f), my(26.2f), mx(39.2f), my(21.5f), mx(54.0f), my(21.5f))
+            windshieldPath.close()
 
             cowlPath.reset()
-            cowlPath.moveTo(mx(32.0f), my(55.2f))
-            cowlPath.lineTo(mx(76.0f), my(55.2f))
-            cowlPath.lineTo(mx(75.5f), my(60.2f))
-            cowlPath.cubicTo(mx(74.9f), my(65.8f), mx(70.6f), my(69.6f), mx(65.0f), my(69.8f))
-            cowlPath.lineTo(mx(43.0f), my(69.8f))
-            cowlPath.cubicTo(mx(37.4f), my(69.6f), mx(33.1f), my(65.8f), mx(32.5f), my(60.2f))
+            cowlPath.moveTo(mx(14.8f), my(56.0f))
+            cowlPath.lineTo(mx(93.2f), my(56.0f))
+            cowlPath.lineTo(mx(91.4f), my(68.2f))
+            cowlPath.cubicTo(mx(89.8f), my(78.4f), mx(81.8f), my(84.4f), mx(71.2f), my(84.4f))
+            cowlPath.lineTo(mx(36.8f), my(84.4f))
+            cowlPath.cubicTo(mx(26.2f), my(84.4f), mx(18.2f), my(78.4f), mx(16.6f), my(68.2f))
             cowlPath.close()
 
-            wheelRect.set(mx(49.2f), my(72.4f), mx(58.8f), my(79.2f))
+            wheelRect.set(mx(47.5f), my(83.4f), mx(60.5f), my(97.6f))
 
             emeraldGlowShader = RadialGradient(
                 cx,
@@ -3710,15 +3727,20 @@ class AatoOverlayController(
                 canvas.drawArc(alertRingRect, -90f, 360f, false, alertPaint)
             }
 
-            // Sculpted Indian Auto-Rickshaw mark (1:1 with launcher, splash, header & tile)
-            canvas.drawLines(mirrorPts, mirrorPaint)
+            // Full-bleed Indian Auto-Rickshaw mark (1:1 with launcher, splash, header & tile)
+            canvas.drawRoundRect(leftMirrorRect, mirrorRadius, mirrorRadius, mirrorPaint)
+            canvas.drawRoundRect(rightMirrorRect, mirrorRadius, mirrorRadius, mirrorPaint)
             canvas.drawPath(canopyPath, canopyPaint)
-            canvas.drawPath(cowlPath, bodyPaint)
-            canvas.drawRoundRect(wheelRect, wheelRadius, wheelRadius, bodyPaint)
+            canvas.drawPath(windshieldPath, glassPaint)
+            canvas.drawPath(cowlPath, cowlPaint)
+            canvas.drawRoundRect(stripeRect, stripeRadius, stripeRadius, canopyPaint)
+            canvas.drawCircle(leftIndicatorX, coreCy, indicatorR, indicatorPaint)
+            canvas.drawCircle(rightIndicatorX, coreCy, indicatorR, indicatorPaint)
+            canvas.drawRoundRect(wheelRect, wheelRadius, wheelRadius, wheelPaint)
 
-            // Single central headlamp bezel + luminous Emerald/Amber core dot
+            // Single central headlamp bezel + luminous headlamp core
             canvas.drawCircle(cx, coreCy, bezelR, bezelPaint)
-            corePaint.color = if (needsYou) 0xFFFBBF24.toInt() else 0xFF34D399.toInt()
+            corePaint.color = if (needsYou) 0xFFFBBF24.toInt() else 0xFFFFFBEB.toInt()
             canvas.drawCircle(cx, coreCy, coreR, corePaint)
         }
     }
