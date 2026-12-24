@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aato</string>
+    <string name="a11y_summary">Inspect on-screen apps and show the floating Aato orb</string>
+    <string name="a11y_description">Allows Aato to inspect on-screen apps, show the floating chat orb, and tap, scroll, or type when you ask it to handle a task.</string>
+    <string name="shortcut_ask_short">Ask Aato</string>
+    <string name="shortcut_ask_long">Quickly ask Aato over any app</string>
+    <string name="shortcut_new_chat_short">New chat</string>
+    <string name="shortcut_new_chat_long">Start a fresh Aato thread</string>
+    <string name="shortcut_routines_short">Routines</string>
+    <string name="shortcut_routines_long">Manage proactive watchers and schedules</string>
+</resources>

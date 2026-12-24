@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ask"
+        android:shortcutId="ask_aato"
+        android:shortcutLongLabel="@string/shortcut_ask_long"
+        android:shortcutShortLabel="@string/shortcut_ask_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="page.sharath.aato.ui.SummonActivity"
+            android:targetPackage="page.sharath.aato.dev" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutId="new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short">
+        <intent
+            android:action="page.sharath.aato.action.SHORTCUT_NEW_CHAT"
+            android:targetClass="page.sharath.aato.ui.MainActivity"
+            android:targetPackage="page.sharath.aato.dev" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_routines"
+        android:shortcutId="routines"
+        android:shortcutLongLabel="@string/shortcut_routines_long"
+        android:shortcutShortLabel="@string/shortcut_routines_short">
+        <intent
+            android:action="page.sharath.aato.action.SHORTCUT_ROUTINES"
+            android:targetClass="page.sharath.aato.ui.MainActivity"
+            android:targetPackage="page.sharath.aato.dev" />
+    </shortcut>
+</shortcuts>

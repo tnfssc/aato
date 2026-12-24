@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Unified 24dp sculpted Aato silhouette for Quick Settings tile -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.0,2.78 C13.43,2.78 14.53,3.65 15.13,5.12 L20.56,18.56 C21.06,19.84 20.14,21.22 18.76,21.22 C17.89,21.22 17.11,20.67 16.78,19.84 L12.37,8.80 C12.23,8.44 11.77,8.44 11.63,8.80 L7.22,19.84 C6.89,20.67 6.11,21.22 5.24,21.22 C3.86,21.22 2.94,19.84 3.44,18.56 L8.87,5.12 C9.47,3.65 10.57,2.78 12.0,2.78 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.0,15.65 A2.35,2.35 0 1,0 12.0,20.35 A2.35,2.35 0 1,0 12.0,15.65 Z" />
+</vector>

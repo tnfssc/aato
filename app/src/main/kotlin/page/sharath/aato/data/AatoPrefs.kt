@@ -1,0 +1,250 @@
+package page.sharath.aato.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import page.sharath.aato.core.ProviderClient
+import page.sharath.aato.service.AatoAccessibilityService
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class AatoPrefs(context: Context) {
+    companion object {
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "aato_prefs_aes_v1"
+        private const val ENC_PREFIX = "enc:v1:"
+        private const val GCM_IV_LEN = 12
+        private const val GCM_TAG_BITS = 128
+
+        const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+        const val DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+    }
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("aato_prefs_v1", Context.MODE_PRIVATE)
+
+    private val _version = MutableStateFlow(0)
+    val version: StateFlow<Int> = _version.asStateFlow()
+
+    private fun bump() {
+        _version.value = _version.value + 1
+    }
+
+    var provider: String
+        get() = prefs.getString("provider", ProviderClient.PROVIDER_OPENCODE_GO) ?: ProviderClient.PROVIDER_OPENCODE_GO
+        set(v) {
+            prefs.edit().putString("provider", v).apply()
+            bump()
+        }
+
+    private fun keyPrefName(prov: String): String = when (prov) {
+        ProviderClient.PROVIDER_OPENROUTER -> "key_openrouter"
+        ProviderClient.PROVIDER_OPENCODE_ZEN -> "key_opencode_zen"
+        ProviderClient.PROVIDER_OPENAI -> "key_openai"
+        ProviderClient.PROVIDER_ANTHROPIC -> "key_anthropic"
+        ProviderClient.PROVIDER_GEMINI -> "key_gemini"
+        ProviderClient.PROVIDER_CUSTOM -> "key_custom"
+        else -> "key_opencode_go"
+    }
+
+    private fun modelPrefAndDefault(prov: String): Pair<String, String> = when (prov) {
+        ProviderClient.PROVIDER_OPENROUTER -> "model_openrouter" to ProviderClient.DEFAULT_OPENROUTER_MODEL
+        ProviderClient.PROVIDER_OPENCODE_ZEN -> "model_opencode_zen" to ProviderClient.DEFAULT_OPENCODE_MODEL
+        ProviderClient.PROVIDER_OPENAI -> "model_openai" to DEFAULT_OPENAI_MODEL
+        ProviderClient.PROVIDER_ANTHROPIC -> "model_anthropic" to DEFAULT_ANTHROPIC_MODEL
+        ProviderClient.PROVIDER_GEMINI -> "model_gemini" to DEFAULT_GEMINI_MODEL
+        ProviderClient.PROVIDER_CUSTOM -> "model_custom" to ""
+        else -> "model_opencode_go" to ProviderClient.DEFAULT_OPENCODE_MODEL
+    }
+
+    fun getApiKey(prov: String = provider): String {
+        val raw = prefs.getString(keyPrefName(prov), "")?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        // Transparent read fallback for legacy plaintext keys and test XML injection
+        if (!raw.startsWith(ENC_PREFIX)) return raw
+        return decryptValue(raw.removePrefix(ENC_PREFIX)).trim()
+    }
+
+    fun setApiKey(prov: String, key: String) {
+        val trimmed = key.trim()
+        val stored = if (trimmed.isEmpty()) {
+            ""
+        } else {
+            runCatching { ENC_PREFIX + encryptValue(trimmed) }.getOrDefault(trimmed)
+        }
+        prefs.edit().putString(keyPrefName(prov), stored).apply()
+        bump()
+    }
+
+    fun getModel(prov: String = provider): String {
+        val (k, def) = modelPrefAndDefault(prov)
+        return prefs.getString(k, def)?.trim().takeIf { !it.isNullOrBlank() } ?: def
+    }
+
+    fun setModel(prov: String, model: String) {
+        val (k, _) = modelPrefAndDefault(prov)
+        prefs.edit().putString(k, model.trim()).apply()
+        bump()
+    }
+
+    var notificationsEnabled: Boolean
+        get() = prefs.getBoolean("src_notifications", true)
+        set(v) {
+            prefs.edit().putBoolean("src_notifications", v).apply()
+            bump()
+        }
+
+    var calendarEnabled: Boolean
+        get() = prefs.getBoolean("src_calendar", true)
+        set(v) {
+            prefs.edit().putBoolean("src_calendar", v).apply()
+            bump()
+        }
+
+    var contactsEnabled: Boolean
+        get() = prefs.getBoolean("src_contacts", true)
+        set(v) {
+            prefs.edit().putBoolean("src_contacts", v).apply()
+            bump()
+        }
+
+    var smsEnabled: Boolean
+        get() = prefs.getBoolean("src_sms", false)
+        set(v) {
+            prefs.edit().putBoolean("src_sms", v).apply()
+            bump()
+        }
+
+    var floatingBubbleEnabled: Boolean
+        get() = prefs.getBoolean("floating_bubble_enabled", true)
+        set(v) {
+            prefs.edit().putBoolean("floating_bubble_enabled", v).apply()
+            bump()
+        }
+
+    var orbOnRight: Boolean
+        get() = prefs.getBoolean("orb_on_right", true)
+        set(v) = prefs.edit().putBoolean("orb_on_right", v).apply()
+
+    var orbYFraction: Float
+        get() = prefs.getFloat("orb_y_fraction", 0.36f).coerceIn(0.08f, 0.88f)
+        set(v) = prefs.edit().putFloat("orb_y_fraction", v.coerceIn(0.08f, 0.88f)).apply()
+
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "dark") ?: "dark"
+        set(v) {
+            prefs.edit().putString("theme_mode", v).apply()
+            bump()
+        }
+
+    var accentPreset: String
+        get() = prefs.getString("accent_preset", "glass") ?: "glass"
+        set(v) {
+            prefs.edit().putString("accent_preset", v).apply()
+            bump()
+        }
+
+    var reasoningEffort: String
+        get() = prefs.getString("reasoning_effort", "medium") ?: "medium"
+        set(v) {
+            prefs.edit().putString("reasoning_effort", v).apply()
+            bump()
+        }
+
+    var customProtocol: String
+        get() = prefs.getString("custom_protocol", "chat-completions") ?: "chat-completions"
+        set(v) {
+            prefs.edit().putString("custom_protocol", v).apply()
+            bump()
+        }
+
+    var onboardingCompleted: Boolean
+        get() = prefs.getBoolean("onboarding_completed", false) ||
+            (getApiKey().isNotBlank() && AatoAccessibilityService.connected.value)
+        set(v) {
+            prefs.edit().putBoolean("onboarding_completed", v).apply()
+            bump()
+        }
+
+    var touchRipplesEnabled: Boolean
+        get() = prefs.getBoolean("touch_ripples_enabled", true)
+        set(v) {
+            prefs.edit().putBoolean("touch_ripples_enabled", v).apply()
+            bump()
+        }
+
+    fun maskedKey(prov: String = provider): String {
+        val raw = getApiKey(prov)
+        if (raw.isEmpty()) return "Not set"
+        if (raw.length <= 8) return "••••••••"
+        return raw.take(4) + "••••••" + raw.takeLast(4)
+    }
+
+    var customBaseUrl: String
+        get() = prefs.getString("custom_base_url", "")?.trim().orEmpty()
+        set(v) {
+            prefs.edit().putString("custom_base_url", v.trim()).apply()
+            bump()
+        }
+
+    fun toRequestConfig(sessionId: String): ProviderClient.RequestConfig {
+        val p = provider
+        return ProviderClient.RequestConfig(
+            provider = p,
+            apiKey = getApiKey(p),
+            model = getModel(p),
+            sessionId = sessionId,
+            baseUrlOverride = customBaseUrl.ifBlank { null },
+            protocolOverride = if (p == ProviderClient.PROVIDER_CUSTOM) customProtocol else null,
+            reasoningEffort = reasoningEffort,
+        )
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptValue(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
+        val combined = ByteArray(iv.size + ct.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ct, 0, combined, iv.size, ct.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decryptValue(b64: String): String = runCatching {
+        val combined = Base64.decode(b64, Base64.DEFAULT)
+        if (combined.size <= GCM_IV_LEN) return ""
+        val iv = combined.copyOfRange(0, GCM_IV_LEN)
+        val ct = combined.copyOfRange(GCM_IV_LEN, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+    }.getOrDefault("")
+}
