@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -33,13 +34,12 @@ import androidx.compose.ui.unit.sp
 import page.sharath.aato.ui.theme.AatoColors
 
 /**
- * Sculpted Indian Auto-Rickshaw (Tuk-Tuk) brand mark for Aato.
- * Flat obsidian/alabaster disc with a 0.75dp top-lit hairline rim, warm Amber-Gold canopy,
- * chalk-ivory cowl/mirrors/single front wheel, and luminous central headlamp.
+ * Flat, minimal Negative-Punch geometric mark for Aato:
+ * two flat even-odd vector paths (warm yellow canopy arch with punched windshield + emerald lower
+ * body with punched headlamp circle) on a flat matte obsidian/alabaster disc.
  *
- * - Idle (`ready = true`): calm Amber canopy + Emerald headlamp with slow 3.4s living breath.
- * - Running (`running = true`): smooth rotating sweep-gradient Emerald perimeter halo.
- * - Needs you (`needsYou = true`): warm breathing Amber perimeter ring + Amber headlamp.
+ * - Running (`running = true`): crisp rotating emerald perimeter arc.
+ * - Needs you (`needsYou = true`): warm breathing amber perimeter ring.
  */
 @Composable
 fun AatoOrb(
@@ -49,31 +49,9 @@ fun AatoOrb(
     size: Dp = 36.dp,
     modifier: Modifier = Modifier,
 ) {
-    val targetCoreColor = when {
-        needsYou -> AatoColors.Amber
-        running -> AatoColors.Emerald
-        ready -> AatoColors.Emerald
-        else -> AatoColors.Muted
-    }
-    val targetGlowColor = when {
-        needsYou -> AatoColors.Amber
-        running -> AatoColors.Emerald
-        ready -> AatoColors.Emerald
-        else -> Color.Transparent
-    }
-    val coreColor by animateColorAsState(
-        targetValue = targetCoreColor,
-        animationSpec = tween(durationMillis = 260),
-        label = "orb_core_color",
-    )
-    val glowColor by animateColorAsState(
-        targetValue = targetGlowColor,
-        animationSpec = tween(durationMillis = 260),
-        label = "orb_glow_color",
-    )
     val runningArcAlpha by animateFloatAsState(
         targetValue = if (running) 1f else 0f,
-        animationSpec = tween(durationMillis = 260),
+        animationSpec = tween(durationMillis = 240),
         label = "orb_running_arc_alpha",
     )
 
@@ -86,22 +64,13 @@ fun AatoOrb(
                 initialValue = 0f,
                 targetValue = 360f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1750, easing = LinearEasing),
+                    animation = tween(durationMillis = 1600, easing = LinearEasing),
                     repeatMode = RepeatMode.Restart,
                 ),
                 label = "orb_spin",
             )
-            val b by inf.animateFloat(
-                initialValue = 0.68f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "orb_run_breath",
-            )
             spin = s
-            breath = b
+            breath = 1f
         }
 
         needsYou -> {
@@ -119,113 +88,40 @@ fun AatoOrb(
             breath = b
         }
 
-        ready -> {
-            val inf = rememberInfiniteTransition(label = "aato_orb_idle")
-            val b by inf.animateFloat(
-                initialValue = 0.45f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 3400, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "orb_idle_breath",
-            )
-            spin = 0f
-            breath = b
-        }
-
         else -> {
             spin = 0f
-            breath = 0.5f
+            breath = 1f
         }
     }
 
-    val discFill = AatoColors.Surface
-    val topRim = AatoColors.SheetRim
-    val bottomRim = AatoColors.Hairline
+    val discFill = if (AatoColors.IsDark) Color(0xFF111216) else Color(0xFF14151B)
     val active = needsYou || running || ready
-    val canopyColor = if (active) Color(0xFFFBBF24) else AatoColors.Muted.copy(alpha = 0.68f)
-    val cowlColor = if (active) Color(0xFF10B981) else AatoColors.Muted.copy(alpha = 0.54f)
-    val glassColor = if (AatoColors.IsDark) Color(0xFF11131B) else Color(0xFF161922)
-    val mirrorColor = if (active) {
-        if (AatoColors.IsDark) Color(0xFFE4E4EA) else Color(0xFF272A35)
-    } else {
-        AatoColors.Muted.copy(alpha = 0.7f)
-    }
-    val indicatorColor = if (active) Color(0xFFFDE047) else AatoColors.Muted.copy(alpha = 0.55f)
-    val headlampCoreColor = when {
-        needsYou -> AatoColors.Amber
-        running -> AatoColors.Emerald
-        ready -> Color(0xFFFFFBEB)
-        else -> AatoColors.Muted
-    }
+    val canopyColor = if (active) Color(0xFFFACC15) else AatoColors.Muted.copy(alpha = 0.72f)
+    val cowlColor = if (active) Color(0xFF10B981) else AatoColors.Muted.copy(alpha = 0.56f)
 
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
         val c = Offset(w / 2f, h / 2f)
         val r = minOf(w, h) / 2f
-        val rimStroke = 0.75.dp.toPx()
 
-        // Flat obsidian / alabaster architectural housing
-        drawCircle(
-            color = discFill,
-            radius = r,
-            center = c,
-        )
-
-        // Subtle top-lit 0.75dp hairline rim
-        drawCircle(
-            brush = Brush.verticalGradient(
-                colors = listOf(topRim, bottomRim),
-                startY = 0f,
-                endY = h,
-            ),
-            radius = r - rimStroke / 2f,
-            center = c,
-            style = Stroke(width = rimStroke),
-        )
-
-        // Normalized 108×108 full-bleed auto-rickshaw coordinate space filling the orb tightly
-        val scale = r / 56f
-        fun mx(x: Float) = c.x + (x - 54f) * scale
-        fun my(y: Float) = c.y + (y - 54.5f) * scale
-
-        // Gentle living headlamp aura anchored behind the central headlamp
-        val coreCenter = Offset(mx(54f), my(70.2f))
-        val auraAlpha = when {
-            running -> 0.34f * breath
-            needsYou -> 0.36f * breath
-            ready -> 0.18f * breath
-            else -> 0f
-        }
-        if (auraAlpha > 0.005f) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glowColor.copy(alpha = auraAlpha), Color.Transparent),
-                    center = coreCenter,
-                    radius = r * 0.65f,
-                ),
-                radius = r * 0.65f,
-                center = coreCenter,
-            )
-        }
+        // Pure flat matte housing
+        drawCircle(color = discFill, radius = r, center = c)
 
         // Breathing amber perimeter ring when waiting for user
         if (needsYou) {
-            val alertStroke = (minOf(w, h) / 24f) * 1.45f
-            val alertR = r - alertStroke * 0.9f
+            val alertStroke = (minOf(w, h) / 24f) * 1.4f
             drawCircle(
                 color = AatoColors.Amber.copy(alpha = 0.45f + 0.50f * breath),
-                radius = alertR,
+                radius = r - alertStroke * 0.85f,
                 center = c,
                 style = Stroke(width = alertStroke),
             )
         }
 
-        // Rotating luminous sweep-gradient perimeter halo when actively running
+        // Rotating perimeter arc when actively running
         if (runningArcAlpha > 0.01f) {
-            val haloStroke = (minOf(w, h) / 24f) * 1.55f
+            val haloStroke = (minOf(w, h) / 24f) * 1.5f
             val haloR = r - haloStroke * 0.85f
             val haloTopLeft = Offset(c.x - haloR, c.y - haloR)
             val haloSize = Size(haloR * 2f, haloR * 2f)
@@ -249,97 +145,42 @@ fun AatoOrb(
             }
         }
 
-        // Compact wing mirrors
-        val mirrorCorner = CornerRadius(4.2f * scale, 4.2f * scale)
-        drawRoundRect(
-            color = mirrorColor,
-            topLeft = Offset(mx(8.5f), my(42.5f)),
-            size = Size(11.5f * scale, 8.5f * scale),
-            cornerRadius = mirrorCorner,
-        )
-        drawRoundRect(
-            color = mirrorColor,
-            topLeft = Offset(mx(88.0f), my(42.5f)),
-            size = Size(11.5f * scale, 8.5f * scale),
-            cornerRadius = mirrorCorner,
-        )
+        // Option B: Negative Punch 2-path geometric mark on normalized 108×108 canvas
+        val scale = r / 52f
+        fun mx(x: Float) = c.x + (x - 54f) * scale
+        fun my(y: Float) = c.y + (y - 53.5f) * scale
 
-        // Iconic Yellow-Gold Auto-Rickshaw canopy roof
         val canopy = Path().apply {
-            moveTo(mx(54.0f), my(11.5f))
-            cubicTo(mx(30.0f), my(11.5f), mx(20.0f), my(19.8f), mx(17.2f), my(36.2f))
-            lineTo(mx(14.8f), my(53.2f))
-            lineTo(mx(93.2f), my(53.2f))
-            lineTo(mx(90.8f), my(36.2f))
-            cubicTo(mx(88.0f), my(19.8f), mx(78.0f), my(11.5f), mx(54.0f), my(11.5f))
+            fillType = PathFillType.EvenOdd
+            // Outer arch canopy
+            moveTo(mx(54f), my(20f))
+            cubicTo(mx(31f), my(20f), mx(21f), my(31f), mx(21f), my(52f))
+            lineTo(mx(87f), my(52f))
+            cubicTo(mx(87f), my(31f), mx(77f), my(20f), mx(54f), my(20f))
+            close()
+            // Punched negative-space windshield
+            moveTo(mx(54f), my(31f))
+            cubicTo(mx(65.5f), my(31f), mx(72f), my(36.5f), mx(73.5f), my(45f))
+            lineTo(mx(34.5f), my(45f))
+            cubicTo(mx(36f), my(36.5f), mx(42.5f), my(31f), mx(54f), my(31f))
             close()
         }
         drawPath(path = canopy, color = canopyColor)
 
-        // Panoramic dark windshield + subtle glass reflection slash
-        val windshield = Path().apply {
-            moveTo(mx(54.0f), my(21.5f))
-            cubicTo(mx(68.8f), my(21.5f), mx(77.2f), my(26.2f), mx(79.0f), my(36.4f))
-            lineTo(mx(80.8f), my(48.2f))
-            lineTo(mx(27.2f), my(48.2f))
-            lineTo(mx(29.0f), my(36.4f))
-            cubicTo(mx(30.8f), my(26.2f), mx(39.2f), my(21.5f), mx(54.0f), my(21.5f))
+        val body = Path().apply {
+            fillType = PathFillType.EvenOdd
+            // Lower emerald body
+            moveTo(mx(21f), my(57f))
+            lineTo(mx(87f), my(57f))
+            lineTo(mx(87f), my(67f))
+            cubicTo(mx(87f), my(78.5f), mx(77.5f), my(87f), mx(66f), my(87f))
+            lineTo(mx(42f), my(87f))
+            cubicTo(mx(30.5f), my(87f), mx(21f), my(78.5f), mx(21f), my(67f))
             close()
+            // Punched negative-space center headlamp circle
+            addOval(Rect(mx(45f), my(63f), mx(63f), my(81f)))
         }
-        drawPath(path = windshield, color = glassColor)
-
-        val glint = Path().apply {
-            moveTo(mx(34.5f), my(45.8f))
-            lineTo(mx(45.0f), my(24.2f))
-            lineTo(mx(52.0f), my(24.2f))
-            lineTo(mx(41.5f), my(45.8f))
-            close()
-        }
-        drawPath(path = glint, color = Color.White.copy(alpha = 0.12f))
-
-        // Bold Emerald-Green lower cowl + signature yellow waist stripe
-        val cowl = Path().apply {
-            moveTo(mx(14.8f), my(56.0f))
-            lineTo(mx(93.2f), my(56.0f))
-            lineTo(mx(91.4f), my(68.2f))
-            cubicTo(mx(89.8f), my(78.4f), mx(81.8f), my(84.4f), mx(71.2f), my(84.4f))
-            lineTo(mx(36.8f), my(84.4f))
-            cubicTo(mx(26.2f), my(84.4f), mx(18.2f), my(78.4f), mx(16.6f), my(68.2f))
-            close()
-        }
-        drawPath(path = cowl, color = cowlColor)
-
-        drawRoundRect(
-            color = canopyColor.copy(alpha = 0.92f),
-            topLeft = Offset(mx(18.0f), my(56.0f)),
-            size = Size(72.0f * scale, 3.4f * scale),
-            cornerRadius = CornerRadius(1.7f * scale, 1.7f * scale),
-        )
-
-        // Dual amber turn indicator lamps
-        drawCircle(color = indicatorColor, radius = 3.6f * scale, center = Offset(mx(28.0f), my(70.2f)))
-        drawCircle(color = indicatorColor, radius = 3.6f * scale, center = Offset(mx(80.0f), my(70.2f)))
-
-        // Single central vertical front tire
-        drawRoundRect(
-            color = Color(0xFF272A35),
-            topLeft = Offset(mx(47.5f), my(83.4f)),
-            size = Size(13.0f * scale, 14.2f * scale),
-            cornerRadius = CornerRadius(5.5f * scale, 5.5f * scale),
-        )
-
-        // Single central headlamp bezel + living luminous core
-        drawCircle(
-            color = Color(0xFF0B0D12),
-            radius = 10.2f * scale,
-            center = coreCenter,
-        )
-        val coreRadius = 7.4f * scale * (if (running) (0.90f + 0.12f * breath) else 1f)
-        drawCircle(
-            color = headlampCoreColor,
-            radius = coreRadius,
-            center = coreCenter,
-        )
+        drawPath(path = body, color = cowlColor)
     }
 }
 

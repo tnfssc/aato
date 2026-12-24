@@ -4,6 +4,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -18,7 +19,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.capsule.ContinuousCapsule
+import com.kyant.capsule.ContinuousRoundedRectangle
 
 const val TABULAR_NUMS = "tnum"
 
@@ -332,6 +336,30 @@ val AatoTypography = Typography(
     ),
 )
 
+/**
+ * Signature G2 continuous squircle shapes powered by Capsule.
+ * Smooth curvature transitions replace sharp CSS-like RoundedCornerShape geometry everywhere.
+ */
+object AatoShapes {
+    val ExtraSmall = ContinuousRoundedRectangle(10.dp)
+    val Small = ContinuousRoundedRectangle(14.dp)
+    val Medium = ContinuousRoundedRectangle(18.dp)
+    val Large = ContinuousRoundedRectangle(24.dp)
+    val ExtraLarge = ContinuousRoundedRectangle(30.dp)
+    val Pill = ContinuousCapsule
+    val BottomSheet = ContinuousRoundedRectangle(topStart = 30.dp, topEnd = 30.dp)
+    val LeftDrawer = ContinuousRoundedRectangle(topEnd = 28.dp, bottomEnd = 28.dp)
+    val RightDrawer = ContinuousRoundedRectangle(topStart = 28.dp, bottomStart = 28.dp)
+}
+
+val AatoMaterialShapes = Shapes(
+    extraSmall = AatoShapes.ExtraSmall,
+    small = AatoShapes.Small,
+    medium = AatoShapes.Medium,
+    large = AatoShapes.Large,
+    extraLarge = AatoShapes.ExtraLarge,
+)
+
 @Composable
 fun AatoTheme(
     themeMode: String = "dark",
@@ -403,6 +431,7 @@ fun AatoTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
+            shapes = AatoMaterialShapes,
             typography = AatoTypography,
             content = content,
         )

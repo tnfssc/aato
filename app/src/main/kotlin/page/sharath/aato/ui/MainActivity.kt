@@ -29,18 +29,14 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.Velocity
-import kotlin.math.abs
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,9 +46,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,19 +61,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
+import com.kyant.capsule.ContinuousRoundedRectangle
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
@@ -85,7 +91,9 @@ import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.ui.theme.AatoColors
+import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -204,7 +212,9 @@ class MainActivity : ComponentActivity() {
 
                 val view = LocalView.current
                 val density = LocalDensity.current
+                val focusManager = LocalFocusManager.current
                 val scope = rememberCoroutineScope()
+                val rootHazeState = rememberHazeState()
 
                 fun dispatchPrompt(
                     prompt: String,
@@ -223,22 +233,74 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Continuous Bone Sheet Host stack: "chats", "models", "settings", "mcp", "memory", "alerts", "routines"
+                // Spatially truthful horizontal side drawers:
+                // - Swipe right -> Left-edge Chats Drawer (0f = closed, 1f = open)
+                // - Swipe left  -> Right-edge Brain / Routines / Alerts Panel (0f = closed, 1f = open)
+                val leftDrawerProgress = remember { Animatable(0f) }
+                val rightDrawerProgress = remember { Animatable(0f) }
+                var brainInitialTab by remember { mutableStateOf("brain") }
+
+                // Vertical bottom sheet stack ONLY for modal sheets ("models", "settings", "mcp")
                 var sheetStack by remember { mutableStateOf<List<String>>(emptyList()) }
+
+                fun openLeftDrawer() {
+                    focusManager.clearFocus()
+                    sheetStack = emptyList()
+                    scope.launch {
+                        if (rightDrawerProgress.value > 0f) {
+                            launch { rightDrawerProgress.animateTo(0f, AatoMotion.DrawerSpringFloat) }
+                        }
+                        leftDrawerProgress.animateTo(1f, AatoMotion.DrawerSpringFloat)
+                    }
+                }
+
+                fun closeLeftDrawer() {
+                    scope.launch { leftDrawerProgress.animateTo(0f, AatoMotion.DrawerSpringFloat) }
+                }
+
+                fun openRightDrawer(tab: String = "brain") {
+                    focusManager.clearFocus()
+                    sheetStack = emptyList()
+                    brainInitialTab = tab
+                    scope.launch {
+                        if (leftDrawerProgress.value > 0f) {
+                            launch { leftDrawerProgress.animateTo(0f, AatoMotion.DrawerSpringFloat) }
+                        }
+                        rightDrawerProgress.animateTo(1f, AatoMotion.DrawerSpringFloat)
+                    }
+                }
+
+                fun closeRightDrawer() {
+                    scope.launch { rightDrawerProgress.animateTo(0f, AatoMotion.DrawerSpringFloat) }
+                }
+
+                fun closeAllDrawers() {
+                    if (leftDrawerProgress.value > 0f) closeLeftDrawer()
+                    if (rightDrawerProgress.value > 0f) closeRightDrawer()
+                }
+
                 val shortcutTarget = pendingShortcutSheet.value
                 LaunchedEffect(shortcutTarget) {
                     if (shortcutTarget != null) {
-                        sheetStack = if (shortcutTarget == "mcp") {
-                            listOf("settings", "mcp")
-                        } else {
-                            listOf(shortcutTarget)
+                        when (shortcutTarget) {
+                            "chats" -> openLeftDrawer()
+                            "memory", "brain", "routines", "alerts" -> openRightDrawer(
+                                if (shortcutTarget == "memory") "brain" else shortcutTarget,
+                            )
+                            "mcp" -> {
+                                closeAllDrawers()
+                                sheetStack = listOf("settings", "mcp")
+                            }
+                            else -> {
+                                closeAllDrawers()
+                                sheetStack = listOf(shortcutTarget)
+                            }
                         }
                         pendingShortcutSheet.value = null
                     }
                 }
-                val activeSheet = sheetStack.lastOrNull()
 
-                // Fix exit glitch: preserve last active sheet during slide-out so SettingsSheet never flashes
+                val activeSheet = sheetStack.lastOrNull()
                 var displayedSheet by remember { mutableStateOf("settings") }
                 var previousStackSize by remember { mutableIntStateOf(0) }
                 var navigatingForward by remember { mutableStateOf(true) }
@@ -261,23 +323,42 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Predictive back gesture smoothly pops sheetStack or previews downward sheet pull
-                PredictiveBackHandler(enabled = sheetStack.isNotEmpty()) { backEvents ->
+                val leftOpen = leftDrawerProgress.value > 0.01f
+                val rightOpen = rightDrawerProgress.value > 0.01f
+                val anyOverlayOpen = sheetStack.isNotEmpty() || leftOpen || rightOpen
+
+                // Predictive back smoothly dismisses bottom sheet stack or horizontal drawers
+                PredictiveBackHandler(enabled = anyOverlayOpen) { backEvents ->
+                    val closingSheet = sheetStack.isNotEmpty()
+                    val closingLeft = !closingSheet && leftDrawerProgress.value > 0.01f
+                    val closingRight = !closingSheet && !closingLeft && rightDrawerProgress.value > 0.01f
                     try {
                         backEvents.collect { event ->
-                            if (sheetStack.size == 1) {
-                                dragOffsetY.snapTo(event.progress * dismissThresholdPx * 1.15f)
+                            when {
+                                closingSheet && sheetStack.size == 1 ->
+                                    dragOffsetY.snapTo(event.progress * dismissThresholdPx * 1.15f)
+                                closingLeft ->
+                                    leftDrawerProgress.snapTo((1f - event.progress * 0.85f).coerceIn(0f, 1f))
+                                closingRight ->
+                                    rightDrawerProgress.snapTo((1f - event.progress * 0.85f).coerceIn(0f, 1f))
                             }
                         }
-                        sheetStack = if (sheetStack.size > 1) sheetStack.dropLast(1) else emptyList()
+                        when {
+                            closingSheet -> sheetStack = if (sheetStack.size > 1) sheetStack.dropLast(1) else emptyList()
+                            closingLeft -> closeLeftDrawer()
+                            closingRight -> closeRightDrawer()
+                        }
                     } catch (_: CancellationException) {
                         scope.launch {
-                            dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
+                            when {
+                                closingSheet -> dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
+                                closingLeft -> leftDrawerProgress.animateTo(1f, AatoMotion.DrawerSpringFloat)
+                                closingRight -> rightDrawerProgress.animateTo(1f, AatoMotion.DrawerSpringFloat)
+                            }
                         }
                     }
                 }
 
-                // Depth recession progress behind active sheet
                 val openProgress by animateFloatAsState(
                     targetValue = if (activeSheet != null) 1f else 0f,
                     animationSpec = AatoMotion.BoneSpringFloat,
@@ -285,441 +366,575 @@ class MainActivity : ComponentActivity() {
                 )
                 val dragAttenuation = (dragOffsetY.value / (dismissThresholdPx * 2.6f)).coerceIn(0f, 1f)
                 val sheetProgress = (openProgress * (1f - dragAttenuation)).coerceIn(0f, 1f)
+                val drawerScrimProgress = maxOf(leftDrawerProgress.value, rightDrawerProgress.value).coerceIn(0f, 1f)
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(if (AatoColors.IsDark) Color.Black else Color(0xFFDADAE2))
                         .semantics { testTagsAsResourceId = true },
                 ) {
-                    // Main content surface with Bone depth recession when a sheet is presented
+                    val fullWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+                    val leftDrawerWidthDp = (maxWidth * 0.86f).coerceAtMost(380.dp)
+                    val rightDrawerWidthDp = (maxWidth * 0.92f).coerceAtMost(420.dp)
+                    val leftDrawerWidthPx = with(density) { leftDrawerWidthDp.toPx().coerceAtLeast(1f) }
+                    val rightDrawerWidthPx = with(density) { rightDrawerWidthDp.toPx().coerceAtLeast(1f) }
+                    val parallaxShiftPx = with(density) { 42.dp.toPx() }
+
+                    // 1:1 thumb-tracking horizontal swipe detector for left (Chats) & right (Brain) drawers
+                    val horizontalDrawerGesture = Modifier.pointerInput(
+                        showOnboarding,
+                        activeSheet != null,
+                        leftDrawerWidthPx,
+                        rightDrawerWidthPx,
+                    ) {
+                        if (showOnboarding || activeSheet != null) return@pointerInput
+                        val slop = viewConfiguration.touchSlop
+                        val flickVx = 560.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val vt = VelocityTracker()
+                            vt.addPosition(down.uptimeMillis, down.position)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            // 0 = undecided, -1 = tracking left drawer, +1 = tracking right drawer, 2 = rejected (vertical)
+                            var mode = 0
+                            val startLeft = leftDrawerProgress.value
+                            val startRight = rightDrawerProgress.value
+
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    val vx = vt.calculateVelocity().x
+                                    if (mode == -1) {
+                                        val wasOpen = startLeft >= 0.5f
+                                        val target = if (wasOpen) {
+                                            if (leftDrawerProgress.value < 0.78f || vx < -flickVx) 0f else 1f
+                                        } else {
+                                            if (leftDrawerProgress.value > 0.22f || vx > flickVx) 1f else 0f
+                                        }
+                                        if ((target > 0.5f) != wasOpen) AatoHaptics.softTick(view)
+                                        scope.launch { leftDrawerProgress.animateTo(target, AatoMotion.DrawerSpringFloat) }
+                                    } else if (mode == 1) {
+                                        val wasOpen = startRight >= 0.5f
+                                        val target = if (wasOpen) {
+                                            if (rightDrawerProgress.value < 0.78f || vx > flickVx) 0f else 1f
+                                        } else {
+                                            if (rightDrawerProgress.value > 0.22f || vx < -flickVx) 1f else 0f
+                                        }
+                                        if ((target > 0.5f) != wasOpen) AatoHaptics.softTick(view)
+                                        scope.launch { rightDrawerProgress.animateTo(target, AatoMotion.DrawerSpringFloat) }
+                                    }
+                                    break
+                                }
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                vt.addPosition(change.uptimeMillis, change.position)
+
+                                if (mode == 0) {
+                                    if (abs(totalDy) > slop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                                        mode = 2
+                                        break
+                                    }
+                                    if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.35f) {
+                                        mode = when {
+                                            startLeft > 0.01f -> -1
+                                            startRight > 0.01f -> 1
+                                            totalDx > 0f -> -1 // Swipe right -> pull Chats in from LEFT edge
+                                            else -> 1          // Swipe left  -> pull Brain in from RIGHT edge
+                                        }
+                                        focusManager.clearFocus()
+                                    }
+                                }
+
+                                if (mode == -1) {
+                                    change.consume()
+                                    val next = (startLeft + totalDx / leftDrawerWidthPx).coerceIn(0f, 1f)
+                                    scope.launch { leftDrawerProgress.snapTo(next) }
+                                } else if (mode == 1) {
+                                    change.consume()
+                                    val next = (startRight - totalDx / rightDrawerWidthPx).coerceIn(0f, 1f)
+                                    scope.launch { rightDrawerProgress.snapTo(next) }
+                                }
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                val scale = lerp(1f, 0.968f, sheetProgress)
-                                scaleX = scale
-                                scaleY = scale
-                                shape = RoundedCornerShape(lerp(0.dp, 22.dp, sheetProgress))
-                                clip = sheetProgress > 0.005f
-                            }
-                            .background(AatoColors.Canvas),
+                            .then(horizontalDrawerGesture),
                     ) {
-                        AnimatedContent(
-                            targetState = showOnboarding,
-                            transitionSpec = {
-                                (fadeIn(tween(durationMillis = 280, easing = AatoMotion.BoneEase)) +
-                                    scaleIn(
-                                        initialScale = 0.985f,
-                                        animationSpec = tween(durationMillis = 280, easing = AatoMotion.BoneEase),
-                                    ))
-                                    .togetherWith(
-                                        fadeOut(tween(durationMillis = 200, easing = AatoMotion.BoneEase)),
-                                    )
-                            },
-                            label = "root_onboarding_gate",
-                            modifier = Modifier.fillMaxSize(),
-                        ) { onboarding ->
-                            if (onboarding) {
-                                OnboardingScreen(
-                                    onComplete = {
-                                        app.prefs.onboardingCompleted = true
-                                    },
-                                    onRunDemoPrompt = { demoPrompt ->
-                                        app.prefs.onboardingCompleted = true
-                                        dispatchPrompt(demoPrompt)
-                                    },
-                                    onRequestNotifPermission = {
-                                        requestNotificationPermission()
-                                    },
-                                )
-                            } else {
-                                StreamScreen(
-                                    onSendPrompt = { prompt, approveNext, imageBase64 ->
-                                        dispatchPrompt(prompt, approveNext, imageBase64)
-                                    },
-                                    onStopRun = {
-                                        AatoAgentService.stopActiveRun(this@MainActivity)
-                                    },
-                                    onNewChat = {
-                                        app.chats.createChat(select = true)
-                                    },
-                                    onOpenChats = {
-                                        AatoHaptics.tick(view)
-                                        sheetStack = listOf("chats")
-                                    },
-                                    onOpenModelPicker = {
-                                        AatoHaptics.tick(view)
-                                        sheetStack = listOf("models")
-                                    },
-                                    onOpenMemory = { initialTab ->
-                                        AatoHaptics.tick(view)
-                                        val key = when (initialTab) {
-                                            "alerts" -> "alerts"
-                                            "routines" -> "routines"
-                                            else -> "memory"
-                                        }
-                                        sheetStack = listOf(key)
-                                    },
-                                    onOpenSettings = {
-                                        AatoHaptics.tick(view)
-                                        sheetStack = listOf("settings")
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    // Smooth calibrated scrim
-                    AnimatedVisibility(
-                        visible = activeSheet != null,
-                        enter = fadeIn(tween(durationMillis = 200, easing = AatoMotion.BoneEase)),
-                        exit = fadeOut(tween(durationMillis = 180, easing = AatoMotion.BoneEase)),
-                    ) {
+                        // Main content surface with Haze source capture + physical horizontal parallax & sheet depth recession
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(AatoColors.Scrim.copy(alpha = AatoColors.Scrim.alpha * sheetProgress))
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                ) {
-                                    sheetStack = emptyList()
+                                .hazeSource(state = rootHazeState)
+                                .graphicsLayer {
+                                    val scale = lerp(1f, 0.968f, sheetProgress)
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = (leftDrawerProgress.value - rightDrawerProgress.value) * parallaxShiftPx
+                                    val corner = lerp(0.dp, 24.dp, sheetProgress)
+                                    if (sheetProgress > 0.005f) {
+                                        shape = ContinuousRoundedRectangle(corner)
+                                        clip = true
+                                    }
+                                }
+                                .background(AatoColors.Canvas),
+                        ) {
+                            AnimatedContent(
+                                targetState = showOnboarding,
+                                transitionSpec = {
+                                    (fadeIn(tween(durationMillis = 280, easing = AatoMotion.BoneEase)) +
+                                        scaleIn(
+                                            initialScale = 0.985f,
+                                            animationSpec = tween(durationMillis = 280, easing = AatoMotion.BoneEase),
+                                        ))
+                                        .togetherWith(
+                                            fadeOut(tween(durationMillis = 200, easing = AatoMotion.BoneEase)),
+                                        )
                                 },
-                        )
-                    }
+                                label = "root_onboarding_gate",
+                                modifier = Modifier.fillMaxSize(),
+                            ) { onboarding ->
+                                if (onboarding) {
+                                    OnboardingScreen(
+                                        onComplete = {
+                                            app.prefs.onboardingCompleted = true
+                                        },
+                                        onRunDemoPrompt = { demoPrompt ->
+                                            app.prefs.onboardingCompleted = true
+                                            dispatchPrompt(demoPrompt)
+                                        },
+                                        onRequestNotifPermission = {
+                                            requestNotificationPermission()
+                                        },
+                                    )
+                                } else {
+                                    StreamScreen(
+                                        onSendPrompt = { prompt, approveNext, imageBase64 ->
+                                            dispatchPrompt(prompt, approveNext, imageBase64)
+                                        },
+                                        onStopRun = {
+                                            AatoAgentService.stopActiveRun(this@MainActivity)
+                                        },
+                                        onNewChat = {
+                                            app.chats.createChat(select = true)
+                                        },
+                                        onOpenChats = {
+                                            AatoHaptics.tick(view)
+                                            openLeftDrawer()
+                                        },
+                                        onOpenModelPicker = {
+                                            AatoHaptics.tick(view)
+                                            closeAllDrawers()
+                                            sheetStack = listOf("models")
+                                        },
+                                        onOpenMemory = { initialTab ->
+                                            AatoHaptics.tick(view)
+                                            openRightDrawer(initialTab)
+                                        },
+                                        onOpenSettings = {
+                                            AatoHaptics.tick(view)
+                                            closeAllDrawers()
+                                            sheetStack = listOf("settings")
+                                        },
+                                    )
+                                }
+                            }
+                        }
 
-                    // Adaptive height for sheet container (0.64f for models, 0.86f for full sheets)
-                    val targetHeightFraction = if (displayedSheet == "models") 0.64f else 0.86f
-                    val animatedHeightFraction by animateFloatAsState(
-                        targetValue = targetHeightFraction,
-                        animationSpec = AatoMotion.BoneSpringFloat,
-                        label = "sheet_height_fraction",
-                    )
-
-                    // Continuous Bone Sheet Surface
-                    AnimatedVisibility(
-                        visible = activeSheet != null,
-                        enter = slideInVertically(
-                            animationSpec = AatoMotion.BoneSpringOffset,
-                            initialOffsetY = { it },
-                        ),
-                        exit = slideOutVertically(
-                            animationSpec = AatoMotion.BoneSpringOffset,
-                            targetOffsetY = { it },
-                        ),
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    ) {
-                        var armedDismiss by remember { mutableStateOf(false) }
-                        val handleWidth by animateDpAsState(
-                            targetValue = if (armedDismiss) 48.dp else 36.dp,
-                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
-                            label = "sheet_handle_width",
-                        )
-                        val handleColor by animateColorAsState(
-                            targetValue = if (armedDismiss) AatoColors.Ink.copy(alpha = 0.78f) else AatoColors.Handle,
-                            animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                            label = "sheet_handle_color",
-                        )
-
-                        val sheetDragModifier = Modifier.pointerInput(dismissThresholdPx, flickVelocityThresholdPx) {
-                            val velocityTracker = VelocityTracker()
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    armedDismiss = false
-                                    velocityTracker.resetTracking()
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val current = dragOffsetY.value
-                                    val next = if (current + dragAmount < 0f) {
-                                        (current + dragAmount * 0.14f).coerceAtLeast(-rubberBandLimitPx)
-                                    } else {
-                                        current + dragAmount
-                                    }
-                                    scope.launch { dragOffsetY.snapTo(next) }
-                                    val nowArmed = next >= dismissThresholdPx
-                                    if (nowArmed != armedDismiss) {
-                                        armedDismiss = nowArmed
-                                        if (armedDismiss) AatoHaptics.thresholdActivate(view)
-                                        else AatoHaptics.thresholdDeactivate(view)
-                                    }
-                                },
-                                onDragEnd = {
-                                    val vy = velocityTracker.calculateVelocity().y
-                                    armedDismiss = false
-                                    if (dragOffsetY.value >= dismissThresholdPx || vy > flickVelocityThresholdPx) {
-                                        sheetStack = emptyList()
-                                    } else {
-                                        scope.launch {
-                                            dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    armedDismiss = false
-                                    scope.launch {
-                                        dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
-                                    }
-                                },
+                        // Unified dim scrim behind active horizontal drawer
+                        if (drawerScrimProgress > 0.005f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(AatoColors.Scrim.copy(alpha = AatoColors.Scrim.alpha * drawerScrimProgress))
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                    ) {
+                                        closeAllDrawers()
+                                    },
                             )
                         }
 
-                        val sheetNestedScroll = remember(dismissThresholdPx, flickVelocityThresholdPx) {
-                            object : NestedScrollConnection {
-                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                    if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffsetY.value > 0f) {
-                                        val current = dragOffsetY.value
-                                        val next = (current + available.y).coerceAtLeast(0f)
-                                        val consumedY = next - current
-                                        scope.launch { dragOffsetY.snapTo(next) }
-                                        val nowArmed = next >= dismissThresholdPx
-                                        if (nowArmed != armedDismiss) {
-                                            armedDismiss = nowArmed
-                                            if (armedDismiss) AatoHaptics.thresholdActivate(view)
-                                            else AatoHaptics.thresholdDeactivate(view)
-                                        }
-                                        return Offset(0f, consumedY)
+                        // LEFT SIDE DRAWER: Chats & Triage (slides in physically from LEFT when swiping right)
+                        if (leftDrawerProgress.value > 0.004f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .width(leftDrawerWidthDp)
+                                    .fillMaxHeight()
+                                    .offset {
+                                        val x = -((1f - leftDrawerProgress.value) * leftDrawerWidthPx).roundToInt()
+                                        IntOffset(x, 0)
                                     }
-                                    return Offset.Zero
-                                }
-
-                                override fun onPostScroll(
-                                    consumed: Offset,
-                                    available: Offset,
-                                    source: NestedScrollSource,
-                                ): Offset {
-                                    if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                                        val next = dragOffsetY.value + available.y
-                                        scope.launch { dragOffsetY.snapTo(next) }
-                                        val nowArmed = next >= dismissThresholdPx
-                                        if (nowArmed != armedDismiss) {
-                                            armedDismiss = nowArmed
-                                            if (armedDismiss) AatoHaptics.thresholdActivate(view)
-                                            else AatoHaptics.thresholdDeactivate(view)
-                                        }
-                                        return Offset(0f, available.y)
-                                    }
-                                    return Offset.Zero
-                                }
-
-                                override suspend fun onPreFling(available: Velocity): Velocity {
-                                    if (dragOffsetY.value > 0f) {
-                                        val shouldDismiss = dragOffsetY.value >= dismissThresholdPx || available.y > flickVelocityThresholdPx
-                                        armedDismiss = false
-                                        if (shouldDismiss) {
-                                            sheetStack = emptyList()
-                                        } else {
-                                            dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
-                                        }
-                                        return available
-                                    }
-                                    return Velocity.Zero
-                                }
+                                    .aatoGlassSurface(
+                                        hazeState = rootHazeState,
+                                        shape = AatoShapes.LeftDrawer,
+                                        tintColor = AatoColors.Sheet.copy(alpha = if (AatoColors.IsDark) 0.90f else 0.94f),
+                                        border = AatoColors.SheetRim,
+                                        blurRadius = 28.dp,
+                                    )
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .imePadding()
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                    ) {},
+                            ) {
+                                ChatsSheet(
+                                    onDismiss = { closeLeftDrawer() },
+                                    onOpenMemory = {
+                                        AatoHaptics.tick(view)
+                                        openRightDrawer("brain")
+                                    },
+                                    onOpenSettings = {
+                                        AatoHaptics.tick(view)
+                                        closeLeftDrawer()
+                                        sheetStack = listOf("settings")
+                                    },
+                                    onAskChoice = { chatId, choice, approve ->
+                                        AatoHaptics.confirm(view)
+                                        closeLeftDrawer()
+                                        app.chats.selectChat(chatId)
+                                        dispatchPrompt(choice, approveNext = approve, targetChatId = chatId)
+                                    },
+                                )
                             }
                         }
 
-                        // Horizontal swipe-left inside Chats closes it naturally; swipe-right on pushed subpages pops back
-                        val sheetHorizontalGesture = Modifier.pointerInput(displayedSheet, sheetStack.size) {
-                            val swipePx = 56.dp.toPx()
-                            val flickVx = 650.dp.toPx()
-                            val slop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val vt = VelocityTracker()
-                                vt.addPosition(down.uptimeMillis, down.position)
-                                var dx = 0f
-                                var dy = 0f
-                                var tracking = true
-                                while (tracking) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        val vx = vt.calculateVelocity().x
-                                        if (abs(dx) > abs(dy) * 1.25f) {
-                                            if (displayedSheet == "chats" && (dx < -swipePx || (dx < -slop && vx < -flickVx))) {
-                                                AatoHaptics.tick(view)
+                        // RIGHT SIDE DRAWER: Brain / Memory / Routines / Alerts (slides in physically from RIGHT when swiping left)
+                        if (rightDrawerProgress.value > 0.004f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(rightDrawerWidthDp)
+                                    .fillMaxHeight()
+                                    .offset {
+                                        val x = ((1f - rightDrawerProgress.value) * rightDrawerWidthPx).roundToInt()
+                                        IntOffset(x, 0)
+                                    }
+                                    .aatoGlassSurface(
+                                        hazeState = rootHazeState,
+                                        shape = AatoShapes.RightDrawer,
+                                        tintColor = AatoColors.Sheet.copy(alpha = if (AatoColors.IsDark) 0.90f else 0.94f),
+                                        border = AatoColors.SheetRim,
+                                        blurRadius = 28.dp,
+                                    )
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .imePadding()
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                    ) {},
+                            ) {
+                                MemorySheet(
+                                    initialTab = brainInitialTab,
+                                    canGoBack = false,
+                                    onBack = { closeRightDrawer() },
+                                    onDismiss = { closeRightDrawer() },
+                                    onAskAato = { prompt ->
+                                        closeRightDrawer()
+                                        dispatchPrompt(prompt)
+                                    },
+                                )
+                            }
+                        }
+
+                        // Scrim behind vertical modal sheets (Models / Settings / MCP)
+                        AnimatedVisibility(
+                            visible = activeSheet != null,
+                            enter = fadeIn(tween(durationMillis = 200, easing = AatoMotion.BoneEase)),
+                            exit = fadeOut(tween(durationMillis = 180, easing = AatoMotion.BoneEase)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(AatoColors.Scrim.copy(alpha = AatoColors.Scrim.alpha * sheetProgress))
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                    ) {
+                                        sheetStack = emptyList()
+                                    },
+                            )
+                        }
+
+                        // Adaptive height for vertical bottom sheets (0.64f for models, 0.86f for settings/mcp)
+                        val targetHeightFraction = if (displayedSheet == "models") 0.64f else 0.86f
+                        val animatedHeightFraction by animateFloatAsState(
+                            targetValue = targetHeightFraction,
+                            animationSpec = AatoMotion.BoneSpringFloat,
+                            label = "sheet_height_fraction",
+                        )
+
+                        // Expressive G2 Squircle Bottom Sheet Host (Model Picker, Settings, Remote MCP)
+                        AnimatedVisibility(
+                            visible = activeSheet != null,
+                            enter = slideInVertically(
+                                animationSpec = AatoMotion.BoneSpringOffset,
+                                initialOffsetY = { it },
+                            ),
+                            exit = slideOutVertically(
+                                animationSpec = AatoMotion.BoneSpringOffset,
+                                targetOffsetY = { it },
+                            ),
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            var armedDismiss by remember { mutableStateOf(false) }
+                            val handleWidth by animateDpAsState(
+                                targetValue = if (armedDismiss) 48.dp else 36.dp,
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                                label = "sheet_handle_width",
+                            )
+                            val handleColor by animateColorAsState(
+                                targetValue = if (armedDismiss) AatoColors.Ink.copy(alpha = 0.78f) else AatoColors.Handle,
+                                animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
+                                label = "sheet_handle_color",
+                            )
+
+                            val sheetDragModifier = Modifier.pointerInput(dismissThresholdPx, flickVelocityThresholdPx) {
+                                val velocityTracker = VelocityTracker()
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        armedDismiss = false
+                                        velocityTracker.resetTracking()
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val current = dragOffsetY.value
+                                        val next = if (current + dragAmount < 0f) {
+                                            (current + dragAmount * 0.14f).coerceAtLeast(-rubberBandLimitPx)
+                                        } else {
+                                            current + dragAmount
+                                        }
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                        val nowArmed = next >= dismissThresholdPx
+                                        if (nowArmed != armedDismiss) {
+                                            armedDismiss = nowArmed
+                                            if (armedDismiss) AatoHaptics.thresholdActivate(view)
+                                            else AatoHaptics.thresholdDeactivate(view)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val vy = velocityTracker.calculateVelocity().y
+                                        armedDismiss = false
+                                        if (dragOffsetY.value >= dismissThresholdPx || vy > flickVelocityThresholdPx) {
+                                            sheetStack = emptyList()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        armedDismiss = false
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
+                                        }
+                                    },
+                                )
+                            }
+
+                            val sheetNestedScroll = remember(dismissThresholdPx, flickVelocityThresholdPx) {
+                                object : NestedScrollConnection {
+                                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                        if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffsetY.value > 0f) {
+                                            val current = dragOffsetY.value
+                                            val next = (current + available.y).coerceAtLeast(0f)
+                                            val consumedY = next - current
+                                            scope.launch { dragOffsetY.snapTo(next) }
+                                            val nowArmed = next >= dismissThresholdPx
+                                            if (nowArmed != armedDismiss) {
+                                                armedDismiss = nowArmed
+                                                if (armedDismiss) AatoHaptics.thresholdActivate(view)
+                                                else AatoHaptics.thresholdDeactivate(view)
+                                            }
+                                            return Offset(0f, consumedY)
+                                        }
+                                        return Offset.Zero
+                                    }
+
+                                    override fun onPostScroll(
+                                        consumed: Offset,
+                                        available: Offset,
+                                        source: NestedScrollSource,
+                                    ): Offset {
+                                        if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                                            val next = dragOffsetY.value + available.y
+                                            scope.launch { dragOffsetY.snapTo(next) }
+                                            val nowArmed = next >= dismissThresholdPx
+                                            if (nowArmed != armedDismiss) {
+                                                armedDismiss = nowArmed
+                                                if (armedDismiss) AatoHaptics.thresholdActivate(view)
+                                                else AatoHaptics.thresholdDeactivate(view)
+                                            }
+                                            return Offset(0f, available.y)
+                                        }
+                                        return Offset.Zero
+                                    }
+
+                                    override suspend fun onPreFling(available: Velocity): Velocity {
+                                        if (dragOffsetY.value > 0f) {
+                                            val shouldDismiss = dragOffsetY.value >= dismissThresholdPx || available.y > flickVelocityThresholdPx
+                                            armedDismiss = false
+                                            if (shouldDismiss) {
                                                 sheetStack = emptyList()
-                                            } else if (sheetStack.size > 1 && (dx > swipePx || (dx > slop && vx > flickVx))) {
+                                            } else {
+                                                dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat)
+                                            }
+                                            return available
+                                        }
+                                        return Velocity.Zero
+                                    }
+                                }
+                            }
+
+                            // Swipe-right on pushed subpages (e.g. MCP -> Settings) pops back cleanly
+                            val sheetBackSwipe = Modifier.pointerInput(sheetStack.size) {
+                                if (sheetStack.size <= 1) return@pointerInput
+                                val swipePx = 56.dp.toPx()
+                                val flickVx = 650.dp.toPx()
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val vt = VelocityTracker()
+                                    vt.addPosition(down.uptimeMillis, down.position)
+                                    var dx = 0f
+                                    var dy = 0f
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            val vx = vt.calculateVelocity().x
+                                            if (abs(dx) > abs(dy) * 1.25f && (dx > swipePx || (dx > slop && vx > flickVx))) {
                                                 AatoHaptics.tick(view)
                                                 sheetStack = sheetStack.dropLast(1)
                                             }
+                                            break
                                         }
-                                        break
+                                        if (change.isConsumed) break
+                                        val delta = change.position - change.previousPosition
+                                        dx += delta.x
+                                        dy += delta.y
+                                        vt.addPosition(change.uptimeMillis, change.position)
                                     }
-                                    if (change.isConsumed) {
-                                        tracking = false
-                                        break
-                                    }
-                                    val delta = change.position - change.previousPosition
-                                    dx += delta.x
-                                    dy += delta.y
-                                    vt.addPosition(change.uptimeMillis, change.position)
                                 }
                             }
-                        }
 
-                        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(animatedHeightFraction)
-                                .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
-                                .clip(sheetShape)
-                                .background(AatoColors.Sheet)
-                                .boneSheetTopRim(cornerRadius = 28.dp)
-                                .navigationBarsPadding()
-                                .imePadding()
-                                .nestedScroll(sheetNestedScroll)
-                                .then(sheetDragModifier)
-                                .then(sheetHorizontalGesture)
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                ) {},
-                        ) {
-                            // Tactile top drag handle
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 12.dp, bottom = 8.dp),
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxHeight(animatedHeightFraction)
+                                    .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+                                    .aatoGlassSurface(
+                                        hazeState = rootHazeState,
+                                        shape = AatoShapes.BottomSheet,
+                                        tintColor = AatoColors.Sheet.copy(alpha = if (AatoColors.IsDark) 0.93f else 0.96f),
+                                        border = Color.Transparent,
+                                        blurRadius = 26.dp,
+                                    )
+                                    .boneSheetTopRim(cornerRadius = 30.dp)
+                                    .navigationBarsPadding()
+                                    .imePadding()
+                                    .nestedScroll(sheetNestedScroll)
+                                    .then(sheetDragModifier)
+                                    .then(sheetBackSwipe)
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                    ) {},
                             ) {
+                                // Tactile top drag handle
                                 Box(
                                     modifier = Modifier
-                                        .width(handleWidth)
-                                        .height(4.dp)
-                                        .clip(CircleShape)
-                                        .background(handleColor),
-                                )
-                            }
-
-                            // Zero-overlap Bone horizontal PageStack slide
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                            ) {
-                                AnimatedContent(
-                                    targetState = displayedSheet,
-                                    transitionSpec = {
-                                        val dur = if (navigatingForward) AatoMotion.PAGE_PUSH_MS else AatoMotion.PAGE_POP_MS
-                                        val spec = tween<IntOffset>(durationMillis = dur, easing = AatoMotion.BoneEase)
-                                        slideInHorizontally(spec) { if (navigatingForward) it else -it }
-                                            .togetherWith(slideOutHorizontally(spec) { if (navigatingForward) -it else it })
-                                    },
-                                    label = "continuous_sheet_content",
-                                    modifier = Modifier.fillMaxSize(),
-                                ) { page ->
-                                    when (page) {
-                                        "chats" -> ChatsSheet(
-                                            onDismiss = { sheetStack = emptyList() },
-                                            onOpenMemory = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack + "memory"
-                                            },
-                                            onOpenSettings = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack + "settings"
-                                            },
-                                            onAskChoice = { chatId, choice, approve ->
-                                                AatoHaptics.confirm(view)
-                                                sheetStack = emptyList()
-                                                app.chats.selectChat(chatId)
-                                                dispatchPrompt(choice, approveNext = approve, targetChatId = chatId)
-                                            },
-                                        )
-
-                                        "models" -> ModelPickerSheet(
-                                            onDismiss = {
-                                                sheetStack = if (sheetStack.size > 1) sheetStack.dropLast(1) else emptyList()
-                                            },
-                                            canGoBack = sheetStack.size > 1,
-                                            onBack = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack.dropLast(1)
-                                            },
-                                        )
-
-                                        "settings" -> SettingsSheet(
-                                            onDismiss = { sheetStack = emptyList() },
-                                            onOpenMemory = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack + "memory"
-                                            },
-                                            onOpenModelPicker = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack + "models"
-                                            },
-                                            onOpenMcp = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack + "mcp"
-                                            },
-                                        )
-
-                                        "mcp" -> McpServerSheet(
-                                            canGoBack = sheetStack.size > 1,
-                                            onBack = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack.dropLast(1)
-                                            },
-                                            onDismiss = { sheetStack = emptyList() },
-                                        )
-
-                                        "alerts" -> MemorySheet(
-                                            initialTab = "alerts",
-                                            canGoBack = sheetStack.size > 1,
-                                            onBack = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack.dropLast(1)
-                                            },
-                                            onDismiss = { sheetStack = emptyList() },
-                                            onAskAato = { prompt ->
-                                                sheetStack = emptyList()
-                                                dispatchPrompt(prompt)
-                                            },
-                                        )
-
-                                        "routines" -> MemorySheet(
-                                            initialTab = "routines",
-                                            canGoBack = sheetStack.size > 1,
-                                            onBack = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack.dropLast(1)
-                                            },
-                                            onDismiss = { sheetStack = emptyList() },
-                                            onAskAato = { prompt ->
-                                                sheetStack = emptyList()
-                                                dispatchPrompt(prompt)
-                                            },
-                                        )
-
-                                        else -> MemorySheet(
-                                            initialTab = "brain",
-                                            canGoBack = sheetStack.size > 1,
-                                            onBack = {
-                                                AatoHaptics.tick(view)
-                                                sheetStack = sheetStack.dropLast(1)
-                                            },
-                                            onDismiss = { sheetStack = emptyList() },
-                                            onAskAato = { prompt ->
-                                                sheetStack = emptyList()
-                                                dispatchPrompt(prompt)
-                                            },
-                                        )
-                                    }
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp, bottom = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(handleWidth)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(handleColor),
+                                    )
                                 }
 
-                                // Top transparent grab zone over sheet header title area so dragging the header also drags the sheet
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .fillMaxWidth()
-                                        .padding(start = 68.dp, end = 108.dp)
-                                        .height(44.dp)
-                                        .then(sheetDragModifier),
-                                )
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                ) {
+                                    AnimatedContent(
+                                        targetState = displayedSheet,
+                                        transitionSpec = {
+                                            val dur = if (navigatingForward) AatoMotion.PAGE_PUSH_MS else AatoMotion.PAGE_POP_MS
+                                            val spec = tween<IntOffset>(durationMillis = dur, easing = AatoMotion.BoneEase)
+                                            slideInHorizontally(spec) { if (navigatingForward) it else -it }
+                                                .togetherWith(slideOutHorizontally(spec) { if (navigatingForward) -it else it })
+                                        },
+                                        label = "continuous_sheet_content",
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { page ->
+                                        when (page) {
+                                            "models" -> ModelPickerSheet(
+                                                onDismiss = {
+                                                    sheetStack = if (sheetStack.size > 1) sheetStack.dropLast(1) else emptyList()
+                                                },
+                                                canGoBack = sheetStack.size > 1,
+                                                onBack = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack.dropLast(1)
+                                                },
+                                            )
+
+                                            "mcp" -> McpServerSheet(
+                                                canGoBack = sheetStack.size > 1,
+                                                onBack = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack.dropLast(1)
+                                                },
+                                                onDismiss = { sheetStack = emptyList() },
+                                            )
+
+                                            else -> SettingsSheet(
+                                                onDismiss = { sheetStack = emptyList() },
+                                                onOpenMemory = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = emptyList()
+                                                    openRightDrawer("brain")
+                                                },
+                                                onOpenModelPicker = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack + "models"
+                                                },
+                                                onOpenMcp = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack + "mcp"
+                                                },
+                                            )
+                                        }
+                                    }
+
+                                    // Top transparent grab zone over sheet header title area
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .padding(start = 68.dp, end = 108.dp)
+                                            .height(44.dp)
+                                            .then(sheetDragModifier),
+                                    )
+                                }
                             }
                         }
                     }

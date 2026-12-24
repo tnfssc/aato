@@ -36,8 +36,8 @@ class ProviderClient(
         const val PROVIDER_GEMINI = "gemini"
         const val PROVIDER_CUSTOM = "custom"
 
-        const val DEFAULT_OPENCODE_MODEL = "deepseek-v4.1-flash"
-        const val DEFAULT_OPENROUTER_MODEL = "deepseek/deepseek-v4.1-flash"
+        const val DEFAULT_OPENCODE_MODEL = "muse-ember-1.1"
+        const val DEFAULT_OPENROUTER_MODEL = "meta/muse-ember-1.1"
 
         private const val USER_AGENT = "Aato/1.0"
         private const val OPENCODE_GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
@@ -203,7 +203,9 @@ class ProviderClient(
                     "generate-content" to api.getJSONObject("generate-content").optString("base_url", defaultBase.replace("/openai/v1", "/google/v1beta"))
                 else -> "chat-completions" to defaultBase
             }
-            val price = m.optJSONObject("pricing")?.optDouble("input", 0.0) ?: 0.0
+            val price = m.optJSONObject("pricing")?.takeIf { it.has("input") }?.optDouble("input", 0.0)
+                ?: m.optJSONObject("cost")?.optJSONObject("text")?.optJSONObject("input")?.optDouble("price", 0.0)
+                ?: 0.0
             out.add(ModelInfo(id, m.optString("name", id), protocol, baseUrl, price, vision, tools))
         }
         return out.sortedWith(compareBy<ModelInfo> { it.inputPricePerMillion }.thenBy { it.id })
@@ -282,6 +284,7 @@ class ProviderClient(
             !config.protocolOverride.isNullOrBlank() -> config.protocolOverride.trim().lowercase(Locale.ROOT)
             config.provider == PROVIDER_ANTHROPIC -> "messages"
             config.provider == PROVIDER_GEMINI -> "generate-content"
+            config.provider == PROVIDER_OPENROUTER -> "chat-completions"
             !config.baseUrlOverride.isNullOrBlank() -> "chat-completions"
             else -> modelInfo?.protocol ?: inferProtocolFromModelId(config.model)
         }
@@ -311,7 +314,7 @@ class ProviderClient(
         val id = model.lowercase(Locale.ROOT)
         return when {
             id.startsWith("claude-") || id.startsWith("qwen3.") || id.startsWith("qwen4") -> "messages"
-            id.startsWith("gpt-5") || id.startsWith("gpt-6") || id.startsWith("grok-") || id == "o3" || id.startsWith("o3-") || id.startsWith("o4-") -> "responses"
+            id.startsWith("muse-") || id.startsWith("subq-") || id.startsWith("gpt-5") || id.startsWith("gpt-6") || id.startsWith("grok-") || id == "o3" || id.startsWith("o3-") || id.startsWith("o4-") -> "responses"
             id.startsWith("gemini-") -> "generate-content"
             else -> "chat-completions"
         }

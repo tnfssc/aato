@@ -36,6 +36,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalFocusManager
+import com.kyant.capsule.ContinuousRoundedRectangle
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import page.sharath.aato.ui.theme.AatoShapes
 import kotlin.math.abs
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -443,6 +447,7 @@ fun StreamScreen(
     }
 
     val focusManager = LocalFocusManager.current
+    val streamHazeState = rememberHazeState()
 
     // Dismiss soft keyboard cleanly when user scrolls through the conversation
     LaunchedEffect(listState.isScrollInProgress) {
@@ -457,48 +462,7 @@ fun StreamScreen(
             .background(AatoColors.Canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .pointerInput(Unit) {
-                val swipePx = 56.dp.toPx()
-                val flickVx = 650.dp.toPx()
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val vt = VelocityTracker()
-                    vt.addPosition(down.uptimeMillis, down.position)
-                    var dx = 0f
-                    var dy = 0f
-                    var handled = false
-                    while (!handled) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            val vx = vt.calculateVelocity().x
-                            if (abs(dx) > abs(dy) * 1.25f) {
-                                if (dx > swipePx || (dx > slop * 1.5f && vx > flickVx)) {
-                                    focusManager.clearFocus()
-                                    onOpenChats()
-                                } else if (dx < -swipePx || (dx < -slop * 1.5f && vx < -flickVx)) {
-                                    focusManager.clearFocus()
-                                    onOpenMemory("brain")
-                                }
-                            }
-                            break
-                        }
-                        if (change.isConsumed) break
-                        val delta = change.position - change.previousPosition
-                        dx += delta.x
-                        dy += delta.y
-                        vt.addPosition(change.uptimeMillis, change.position)
-                        if (abs(dx) > swipePx * 1.35f && abs(dx) > abs(dy) * 1.4f) {
-                            handled = true
-                            change.consume()
-                            focusManager.clearFocus()
-                            if (dx > 0f) onOpenChats() else onOpenMemory("brain")
-                        }
-                    }
-                }
-            },
+            .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Clean, Predictable Top Header
@@ -643,14 +607,16 @@ fun StreamScreen(
                     onOpenA11y = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .hazeSource(state = streamHazeState),
                 )
             } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .hazeSource(state = streamHazeState),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 128.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
@@ -945,7 +911,7 @@ fun StreamScreen(
                 }
             }
 
-            // 54dp Glass Input Pill + 54dp Detached Morphing Action Circle
+            // 54dp Haze Frosted Glass Input Pill + 54dp Detached Morphing Action Circle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
@@ -955,10 +921,12 @@ fun StreamScreen(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 54.dp, max = 132.dp)
-                        .boneSurface(
-                            shape = RoundedCornerShape(27.dp),
-                            background = AatoColors.PillGlass,
+                        .aatoGlassSurface(
+                            hazeState = streamHazeState,
+                            shape = ContinuousRoundedRectangle(27.dp),
+                            tintColor = AatoColors.PillGlass,
                             border = if (voiceListening) AatoColors.EmeraldStroke else AatoColors.DockRim,
+                            blurRadius = 24.dp,
                         )
                         .padding(start = 13.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1056,10 +1024,12 @@ fun StreamScreen(
                             scaleX = rmsScale
                             scaleY = rmsScale
                         }
-                        .boneSurface(
+                        .aatoGlassSurface(
+                            hazeState = if (actionMode == ComposerActionMode.MIC) streamHazeState else null,
                             shape = CircleShape,
-                            background = actionBg,
+                            tintColor = actionBg,
                             border = actionBorder,
+                            blurRadius = 24.dp,
                         )
                         .aatoPress(pressedScale = 0.90f) {
                             when (actionMode) {
@@ -1132,7 +1102,7 @@ private fun EmptyCompanionState(
     ) {
         Spacer(Modifier.height(24.dp))
 
-        // Centered Architectural Mark + Editorial Headline + Live Senses Strip
+        // Centered Auto-Rickshaw Mark + Editorial Headline (zero dot-pill clutter)
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1142,7 +1112,7 @@ private fun EmptyCompanionState(
                 running = false,
                 needsYou = !hasKey || !a11yReady,
                 ready = hasKey && a11yReady,
-                size = 54.dp,
+                size = 58.dp,
             )
             Text(
                 text = "What should get done?",
@@ -1150,31 +1120,37 @@ private fun EmptyCompanionState(
                 color = AatoColors.Ink,
                 textAlign = TextAlign.Center,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SenseStatusChip(
-                    label = if (a11yReady) "Control on" else "Control off",
-                    dotColor = if (a11yReady) AatoColors.Emerald else AatoColors.Amber,
-                    onClick = if (a11yReady) onOpenSettings else onOpenA11y,
-                )
-                SenseStatusChip(
-                    label = "$alertCount ${if (alertCount == 1) "alert" else "alerts"}",
-                    dotColor = AatoColors.SubInk,
-                    onClick = onOpenAlerts,
-                )
-                SenseStatusChip(
-                    label = "$skillCount ${if (skillCount == 1) "skill" else "skills"}",
-                    dotColor = AatoColors.SubInk,
-                    onClick = onOpenBrain,
-                )
-                SenseStatusChip(
-                    label = "$routineCount ${if (routineCount == 1) "routine" else "routines"}",
-                    dotColor = AatoColors.SubInk,
-                    onClick = onOpenRoutines,
-                )
+            if (!a11yReady && hasKey) {
+                AatoTonalButton(
+                    onClick = onOpenA11y,
+                    height = 38.dp,
+                    shape = AatoShapes.Pill,
+                    containerColor = AatoColors.AmberTint,
+                    contentColor = AatoColors.Amber,
+                ) {
+                    Text(
+                        text = "Enable screen control",
+                        style = AatoTypography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else if (hasKey) {
+                val summaryParts = buildList {
+                    if (alertCount > 0) add("$alertCount ${if (alertCount == 1) "alert" else "alerts"}")
+                    if (skillCount > 0) add("$skillCount ${if (skillCount == 1) "skill" else "skills"}")
+                    if (routineCount > 0) add("$routineCount ${if (routineCount == 1) "routine" else "routines"}")
+                }
+                if (summaryParts.isNotEmpty()) {
+                    Text(
+                        text = summaryParts.joinToString("  ·  "),
+                        style = AatoTypography.bodySmall,
+                        color = AatoColors.SubInk,
+                        modifier = Modifier
+                            .clip(AatoShapes.Small)
+                            .clickable(onClick = onOpenBrain)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 
@@ -1186,126 +1162,76 @@ private fun EmptyCompanionState(
                 modifier = Modifier
                     .fillMaxWidth()
                     .boneSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = AatoShapes.Large,
                         background = AatoColors.Surface,
                         border = AatoColors.AmberStroke,
                     )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(
-                    text = "SETUP NEEDED",
-                    style = AatoTypography.labelSmall,
-                    color = AatoColors.Amber,
-                )
                 Text(
                     text = "Add your LLM API key to start running autonomous tasks.",
                     style = AatoTypography.bodyMedium,
                     color = AatoColors.Ink,
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .boneSurface(
-                            shape = RoundedCornerShape(14.dp),
-                            background = AatoColors.Primary,
-                            border = Color.Transparent,
-                        )
-                        .aatoPress(pressedScale = 0.96f, haptic = true, onClick = onOpenSettings),
-                    contentAlignment = Alignment.Center,
+                AatoPrimaryButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 48.dp,
                 ) {
                     Text(
                         text = "Finish setup",
                         style = AatoTypography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = AatoColors.OnPrimary,
                     )
                 }
             }
         } else {
-            // Clean 2-column grid of 4 subtle Bone starter action cards
+            // Clean 2-column grid of 4 borderless G2 squircle starter cards
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     StarterActionCard(
                         title = "Battery & storage",
                         subtitle = "Check in Settings",
-                        icon = { BoltIcon(color = AatoColors.SubInk, size = 15.dp) },
+                        icon = { BoltIcon(color = AatoColors.Emerald, size = 16.dp) },
                         onClick = { onQuickPrompt("Open Settings and check my battery level and storage usage.") },
                         modifier = Modifier.weight(1f),
                     )
                     StarterActionCard(
                         title = "Recent alerts",
                         subtitle = "Summarize ledger",
-                        icon = { BellIcon(color = AatoColors.SubInk, size = 15.dp) },
+                        icon = { BellIcon(color = AatoColors.Amber, size = 16.dp) },
                         onClick = { onQuickPrompt("Summarize my recent payment alerts, deliveries, and important notifications.") },
                         modifier = Modifier.weight(1f),
                     )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     StarterActionCard(
                         title = "Upcoming plans",
                         subtitle = "Scan calendar",
-                        icon = { CalendarIcon(color = AatoColors.SubInk, size = 15.dp) },
+                        icon = { CalendarIcon(color = AatoColors.Blue, size = 16.dp) },
                         onClick = { onQuickPrompt("Check my calendar for upcoming trips and meetings.") },
                         modifier = Modifier.weight(1f),
                     )
                     StarterActionCard(
                         title = "Morning brief",
                         subtitle = "Daily snapshot",
-                        icon = { SparkIcon(color = AatoColors.SubInk, size = 15.dp) },
+                        icon = { SparkIcon(color = AatoColors.Ink, size = 16.dp) },
                         onClick = { onQuickPrompt("Prepare a crisp morning brief from my calendar and recent notifications.") },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SenseStatusChip(
-    label: String,
-    dotColor: Color,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .boneSurface(
-                shape = RoundedCornerShape(99.dp),
-                background = AatoColors.Surface,
-                border = AatoColors.SurfaceBorder,
-            )
-            .aatoPress(pressedScale = 0.94f, haptic = true, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
-        Text(
-            text = label,
-            style = TextStyle(
-                color = AatoColors.SubInk,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = TABULAR_NUMS,
-            ),
-            maxLines = 1,
-        )
     }
 }
 
@@ -1320,15 +1246,24 @@ private fun StarterActionCard(
     Column(
         modifier = modifier
             .boneSurface(
-                shape = RoundedCornerShape(18.dp),
+                shape = ContinuousRoundedRectangle(20.dp),
                 background = AatoColors.Surface,
-                border = AatoColors.SurfaceBorder,
             )
             .aatoPress(pressedScale = 0.96f, haptic = true, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        icon()
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .boneSurface(
+                    shape = ContinuousRoundedRectangle(10.dp),
+                    background = AatoColors.SurfaceRaised,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            icon()
+        }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
@@ -1341,7 +1276,7 @@ private fun StarterActionCard(
             Text(
                 text = subtitle,
                 style = AatoTypography.bodySmall,
-                color = AatoColors.Muted,
+                color = AatoColors.SubInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

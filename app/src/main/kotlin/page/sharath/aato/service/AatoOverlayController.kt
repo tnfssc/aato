@@ -3551,8 +3551,8 @@ class AatoOverlayController(
     // -------------------------------------------------------------------------
 
     /**
-     * Flat architectural obsidian disc (`#15151C`, crisp `0.75dp` Bone glass rim) bearing Aato's
-     * sculpted Indian Auto-Rickshaw (Tuk-Tuk) brand mark. Zero allocations in `onDraw()`.
+     * Flat matte obsidian disc (`#111216`) bearing Aato's Negative-Punch 2-path geometric mark.
+     * Zero allocations in `onDraw()`.
      */
     private class ObsidianOrbView(
         context: Context,
@@ -3565,143 +3565,63 @@ class AatoOverlayController(
         private var cx = 0f
         private var cy = 0f
         private var discR = 0f
-        private var bezelR = 0f
-        private var coreR = 0f
-        private var coreCy = 0f
-        private var glowR = 0f
-        private var wheelRadius = 0f
-        private var mirrorRadius = 0f
-        private var stripeRadius = 0f
-        private var indicatorR = 0f
-        private var leftIndicatorX = 0f
-        private var rightIndicatorX = 0f
         private val alertRingRect = RectF()
-        private val wheelRect = RectF()
-        private val leftMirrorRect = RectF()
-        private val rightMirrorRect = RectF()
-        private val stripeRect = RectF()
 
         private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xF512131A.toInt()
+            color = 0xF5111216.toInt()
         }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = hairlinePx.toFloat()
         }
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
         private val canopyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xFFFBBF24.toInt()
-        }
-        private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFF11131B.toInt()
+            color = 0xFFFACC15.toInt()
         }
         private val cowlPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = 0xFF10B981.toInt()
         }
-        private val mirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFFE4E4EA.toInt()
-        }
-        private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFFFDE047.toInt()
-        }
-        private val wheelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFF272A35.toInt()
-        }
-        private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFF0B0D12.toInt()
-        }
         private val alertPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.6f * dp
         }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-        private val canopyPath = Path()
-        private val windshieldPath = Path()
-        private val cowlPath = Path()
-        private var emeraldGlowShader: RadialGradient? = null
-        private var amberGlowShader: RadialGradient? = null
+        private val canopyPath = Path().apply { fillType = Path.FillType.EVEN_ODD }
+        private val cowlPath = Path().apply { fillType = Path.FillType.EVEN_ODD }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             cx = w / 2f
             cy = h / 2f
             discR = minOf(w, h) / 2f - 1.2f * dp
-            val scale = discR / 56f
+            val scale = discR / 52f
             fun mx(x: Float) = cx + (x - 54f) * scale
-            fun my(y: Float) = cy + (y - 54.5f) * scale
-
-            bezelR = 10.2f * scale
-            coreR = 7.4f * scale
-            coreCy = my(70.2f)
-            glowR = (discR * 0.65f).coerceAtLeast(1f)
-            wheelRadius = 5.5f * scale
-            mirrorRadius = 4.2f * scale
-            stripeRadius = 1.7f * scale
-            indicatorR = 3.6f * scale
-            leftIndicatorX = mx(28.0f)
-            rightIndicatorX = mx(80.0f)
-
-            leftMirrorRect.set(mx(8.5f), my(42.5f), mx(20.0f), my(51.0f))
-            rightMirrorRect.set(mx(88.0f), my(42.5f), mx(99.5f), my(51.0f))
-            stripeRect.set(mx(18.0f), my(56.0f), mx(90.0f), my(59.4f))
+            fun my(y: Float) = cy + (y - 53.5f) * scale
 
             canopyPath.reset()
-            canopyPath.moveTo(mx(54.0f), my(11.5f))
-            canopyPath.cubicTo(mx(30.0f), my(11.5f), mx(20.0f), my(19.8f), mx(17.2f), my(36.2f))
-            canopyPath.lineTo(mx(14.8f), my(53.2f))
-            canopyPath.lineTo(mx(93.2f), my(53.2f))
-            canopyPath.lineTo(mx(90.8f), my(36.2f))
-            canopyPath.cubicTo(mx(88.0f), my(19.8f), mx(78.0f), my(11.5f), mx(54.0f), my(11.5f))
+            canopyPath.fillType = Path.FillType.EVEN_ODD
+            canopyPath.moveTo(mx(54f), my(20f))
+            canopyPath.cubicTo(mx(31f), my(20f), mx(21f), my(31f), mx(21f), my(52f))
+            canopyPath.lineTo(mx(87f), my(52f))
+            canopyPath.cubicTo(mx(87f), my(31f), mx(77f), my(20f), mx(54f), my(20f))
+            canopyPath.close()
+            canopyPath.moveTo(mx(54f), my(31f))
+            canopyPath.cubicTo(mx(65.5f), my(31f), mx(72f), my(36.5f), mx(73.5f), my(45f))
+            canopyPath.lineTo(mx(34.5f), my(45f))
+            canopyPath.cubicTo(mx(36f), my(36.5f), mx(42.5f), my(31f), mx(54f), my(31f))
             canopyPath.close()
 
-            windshieldPath.reset()
-            windshieldPath.moveTo(mx(54.0f), my(21.5f))
-            windshieldPath.cubicTo(mx(68.8f), my(21.5f), mx(77.2f), my(26.2f), mx(79.0f), my(36.4f))
-            windshieldPath.lineTo(mx(80.8f), my(48.2f))
-            windshieldPath.lineTo(mx(27.2f), my(48.2f))
-            windshieldPath.lineTo(mx(29.0f), my(36.4f))
-            windshieldPath.cubicTo(mx(30.8f), my(26.2f), mx(39.2f), my(21.5f), mx(54.0f), my(21.5f))
-            windshieldPath.close()
-
             cowlPath.reset()
-            cowlPath.moveTo(mx(14.8f), my(56.0f))
-            cowlPath.lineTo(mx(93.2f), my(56.0f))
-            cowlPath.lineTo(mx(91.4f), my(68.2f))
-            cowlPath.cubicTo(mx(89.8f), my(78.4f), mx(81.8f), my(84.4f), mx(71.2f), my(84.4f))
-            cowlPath.lineTo(mx(36.8f), my(84.4f))
-            cowlPath.cubicTo(mx(26.2f), my(84.4f), mx(18.2f), my(78.4f), mx(16.6f), my(68.2f))
+            cowlPath.fillType = Path.FillType.EVEN_ODD
+            cowlPath.moveTo(mx(21f), my(57f))
+            cowlPath.lineTo(mx(87f), my(57f))
+            cowlPath.lineTo(mx(87f), my(67f))
+            cowlPath.cubicTo(mx(87f), my(78.5f), mx(77.5f), my(87f), mx(66f), my(87f))
+            cowlPath.lineTo(mx(42f), my(87f))
+            cowlPath.cubicTo(mx(30.5f), my(87f), mx(21f), my(78.5f), mx(21f), my(67f))
             cowlPath.close()
-
-            wheelRect.set(mx(47.5f), my(83.4f), mx(60.5f), my(97.6f))
-
-            emeraldGlowShader = RadialGradient(
-                cx,
-                coreCy,
-                glowR,
-                0x3634D399,
-                0x0034D399,
-                Shader.TileMode.CLAMP,
-            )
-            amberGlowShader = RadialGradient(
-                cx,
-                coreCy,
-                glowR,
-                0x48FBBF24,
-                0x00FBBF24,
-                Shader.TileMode.CLAMP,
-            )
+            cowlPath.addOval(mx(45f), my(63f), mx(63f), my(81f), Path.Direction.CW)
 
             val alertR = discR - 2.4f * dp
             alertRingRect.set(cx - alertR, cy - alertR, cx + alertR, cy + alertR)
@@ -3710,38 +3630,22 @@ class AatoOverlayController(
         override fun onDraw(canvas: Canvas) {
             if (discR <= 0f) return
 
-            // Flat architectural obsidian disc
+            // Flat matte obsidian disc
             canvas.drawCircle(cx, cy, discR, discPaint)
 
-            // Subtle ambient headlamp glow
-            glowPaint.shader = if (needsYou) amberGlowShader else emeraldGlowShader
-            canvas.drawCircle(cx, coreCy, glowR, glowPaint)
-
-            // Crisp 0.75dp Bone glass rim
-            rimPaint.color = if (needsYou) 0x88FBBF24.toInt() else 0x28FFFFFF
+            // Subtle perimeter hairline
+            rimPaint.color = if (needsYou) 0x88FACC15.toInt() else 0x24FFFFFF
             canvas.drawCircle(cx, cy, discR - rimPaint.strokeWidth * 0.5f, rimPaint)
 
-            // Breathing amber perimeter ring when waiting for user
+            // Breathing amber ring when waiting for user
             if (needsYou) {
-                alertPaint.color = Color.argb((215 * pulse).toInt().coerceIn(0, 255), 251, 191, 36)
+                alertPaint.color = Color.argb((215 * pulse).toInt().coerceIn(0, 255), 250, 204, 21)
                 canvas.drawArc(alertRingRect, -90f, 360f, false, alertPaint)
             }
 
-            // Full-bleed Indian Auto-Rickshaw mark (1:1 with launcher, splash, header & tile)
-            canvas.drawRoundRect(leftMirrorRect, mirrorRadius, mirrorRadius, mirrorPaint)
-            canvas.drawRoundRect(rightMirrorRect, mirrorRadius, mirrorRadius, mirrorPaint)
+            // Option B Negative Punch 2-path mark
             canvas.drawPath(canopyPath, canopyPaint)
-            canvas.drawPath(windshieldPath, glassPaint)
             canvas.drawPath(cowlPath, cowlPaint)
-            canvas.drawRoundRect(stripeRect, stripeRadius, stripeRadius, canopyPaint)
-            canvas.drawCircle(leftIndicatorX, coreCy, indicatorR, indicatorPaint)
-            canvas.drawCircle(rightIndicatorX, coreCy, indicatorR, indicatorPaint)
-            canvas.drawRoundRect(wheelRect, wheelRadius, wheelRadius, wheelPaint)
-
-            // Single central headlamp bezel + luminous headlamp core
-            canvas.drawCircle(cx, coreCy, bezelR, bezelPaint)
-            corePaint.color = if (needsYou) 0xFFFBBF24.toInt() else 0xFFFFFBEB.toInt()
-            canvas.drawCircle(cx, coreCy, coreR, corePaint)
         }
     }
 

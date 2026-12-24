@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.2.1"
-val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_201_999
+val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.3.0"
+val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_300_999
 
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
@@ -91,9 +91,14 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    implementation(platform("androidx.compose:compose-bom:2025.05.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.02.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3:1.4.0")
+
+    // Optical glass blur (Android 15+ RenderEffect) + G2 continuous squircle geometry
+    implementation("dev.chrisbanes.haze:haze:1.7.2")
+    implementation("dev.chrisbanes.haze:haze-materials:1.7.2")
+    implementation("io.github.kyant0:capsule:2.1.3")
 }

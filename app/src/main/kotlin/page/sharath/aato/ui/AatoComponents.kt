@@ -8,15 +8,19 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +30,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,11 +71,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.capsule.ContinuousRoundedRectangle
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import page.sharath.aato.ui.theme.AatoColors
+import page.sharath.aato.ui.theme.AatoShapes
+import page.sharath.aato.ui.theme.AatoTypography
 import kotlin.math.roundToInt
 
 /**
- * Bone tactile press modifier: snappy spring scale + subtle specular wash, zero grey rectangle ripple.
+ * Tactile expressive press modifier: snappy spring scale + subtle specular wash.
  */
 fun Modifier.aatoPress(
     enabled: Boolean = true,
@@ -112,23 +128,62 @@ fun Modifier.aatoPress(
 }
 
 /**
- * Calibrated Bone surface: clipped shape + background + crisp 0.75dp specular rim.
+ * Calibrated tonal surface with optional hairline border.
+ * Keeps borderless monochrome hierarchy crisp across Obsidian Dark and Alabaster Light.
  */
 fun Modifier.boneSurface(
     shape: Shape,
     background: Color = AatoColors.Surface,
-    border: Color = AatoColors.SurfaceBorder,
+    border: Color = Color.Transparent,
     borderWidth: Dp = 0.75.dp,
-): Modifier = this
-    .clip(shape)
-    .background(background)
-    .border(borderWidth, border, shape)
+): Modifier = if (border == Color.Transparent || border.alpha == 0f) {
+    this
+        .clip(shape)
+        .background(background)
+} else {
+    this
+        .clip(shape)
+        .background(background)
+        .border(borderWidth, border, shape)
+}
 
 /**
- * Signature Bone top-edge-only specular rim along the rounded top corners and top edge of sheets.
+ * Hardware-accelerated Android 15+ optical glass blur powered by Haze.
+ * Renders real RenderEffect backdrop blur with a calibrated Obsidian/Alabaster tint and subtle specular edge.
+ */
+fun Modifier.aatoGlassSurface(
+    hazeState: HazeState?,
+    shape: Shape,
+    tintColor: Color = AatoColors.PillGlass,
+    border: Color = AatoColors.DockRim,
+    blurRadius: Dp = 24.dp,
+): Modifier {
+    val clipped = this.clip(shape)
+    val glassLayer = if (hazeState != null) {
+        val style = HazeStyle(
+            backgroundColor = tintColor,
+            tints = listOf(
+                HazeTint(tintColor.copy(alpha = if (tintColor.alpha > 0.85f) 0.74f else tintColor.alpha)),
+            ),
+            blurRadius = blurRadius,
+            noiseFactor = 0.03f,
+        )
+        clipped.hazeEffect(state = hazeState, style = style)
+    } else {
+        clipped.background(tintColor)
+    }
+    return if (border != Color.Transparent && border.alpha > 0f) {
+        glassLayer.border(0.75.dp, border, shape)
+    } else {
+        glassLayer
+    }
+}
+
+/**
+ * Signature top-edge-only specular rim along the rounded top corners and top edge of sheets.
  */
 fun Modifier.boneSheetTopRim(
-    cornerRadius: Dp = 28.dp,
+    cornerRadius: Dp = 30.dp,
     rimColor: Color = AatoColors.SheetRim,
     strokeWidth: Dp = 0.75.dp,
 ): Modifier = this.drawWithContent {
@@ -167,17 +222,114 @@ fun Modifier.boneSheetTopRim(
 }
 
 /**
- * Crisp circular action / header button with 0.75dp rim and tactile 0.90x press physics.
+ * Material 3 Expressive primary action button with G2 continuous squircle corners and haptic feedback.
+ */
+@Composable
+fun AatoPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    height: Dp = 52.dp,
+    shape: Shape = AatoShapes.Medium,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val view = LocalView.current
+    Button(
+        onClick = {
+            AatoHaptics.tick(view)
+            onClick()
+        },
+        enabled = enabled,
+        shape = shape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = AatoColors.Primary,
+            contentColor = AatoColors.OnPrimary,
+            disabledContainerColor = AatoColors.SurfaceRaised,
+            disabledContentColor = AatoColors.Muted,
+        ),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
+        modifier = modifier.height(height),
+        content = content,
+    )
+}
+
+/**
+ * Material 3 Expressive tonal secondary button with G2 squircle geometry.
+ */
+@Composable
+fun AatoTonalButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    height: Dp = 46.dp,
+    shape: Shape = AatoShapes.Small,
+    containerColor: Color = AatoColors.SurfaceRaised,
+    contentColor: Color = AatoColors.Ink,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val view = LocalView.current
+    FilledTonalButton(
+        onClick = {
+            AatoHaptics.softTick(view)
+            onClick()
+        },
+        enabled = enabled,
+        shape = shape,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = AatoColors.Surface,
+            disabledContentColor = AatoColors.Muted,
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        modifier = modifier.height(height),
+        content = content,
+    )
+}
+
+/**
+ * Material 3 Expressive subtle outlined button with G2 squircle geometry.
+ */
+@Composable
+fun AatoOutlinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    height: Dp = 46.dp,
+    shape: Shape = AatoShapes.Small,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val view = LocalView.current
+    OutlinedButton(
+        onClick = {
+            AatoHaptics.softTick(view)
+            onClick()
+        },
+        enabled = enabled,
+        shape = shape,
+        border = BorderStroke(0.75.dp, AatoColors.SurfaceBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = AatoColors.Ink,
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        modifier = modifier.height(height),
+        content = content,
+    )
+}
+
+/**
+ * Crisp circular action / header button with subtle tonal contrast and tactile spring press physics.
  */
 @Composable
 fun AatoCircleIconButton(
     onClick: () -> Unit,
     size: Dp = 36.dp,
-    background: Color = AatoColors.SurfaceRaised,
+    background: Color = AatoColors.Surface,
     contentDescription: String? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    border: Color = AatoColors.SurfaceBorder,
+    border: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
     val semanticsModifier = if (contentDescription != null) {
@@ -201,7 +353,7 @@ fun AatoCircleIconButton(
 }
 
 /**
- * 38dp Bone segmented control with continuous DetentSpring sliding thumb and crisp 0.75dp strokes.
+ * 40dp Expressive G2 squircle segmented control with DetentSpring sliding thumb.
  */
 @Composable
 fun AatoSegmentedControl(
@@ -218,16 +370,16 @@ fun AatoSegmentedControl(
         animationSpec = AatoMotion.DetentSpring,
         label = "segmented_thumb_index",
     )
-    val trackShape = RoundedCornerShape(12.dp)
-    val thumbShape = RoundedCornerShape(9.5.dp)
+    val trackShape = ContinuousRoundedRectangle(14.dp)
+    val thumbShape = ContinuousRoundedRectangle(11.dp)
     val trackBg = if (AatoColors.IsDark) AatoColors.Canvas else AatoColors.SurfaceRaised
     val thumbBg = if (AatoColors.IsDark) AatoColors.SurfaceRaised else AatoColors.Surface
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .boneSurface(shape = trackShape, background = trackBg, border = AatoColors.SurfaceBorder)
+            .height(40.dp)
+            .boneSurface(shape = trackShape, background = trackBg)
             .padding(3.dp),
     ) {
         val count = options.size
@@ -240,7 +392,7 @@ fun AatoSegmentedControl(
                 .offset { IntOffset(thumbOffsetPx, 0) }
                 .width(segmentWidth)
                 .fillMaxHeight()
-                .boneSurface(shape = thumbShape, background = thumbBg, border = AatoColors.SurfaceBorder),
+                .boneSurface(shape = thumbShape, background = thumbBg),
         )
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -269,8 +421,8 @@ fun AatoSegmentedControl(
                 ) {
                     Text(
                         text = label,
+                        style = AatoTypography.labelMedium,
                         color = textColor,
-                        fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -282,7 +434,8 @@ fun AatoSegmentedControl(
 }
 
 /**
- * 44x26dp precision spring toggle with DetentSpring thumb travel and smooth color transitions.
+ * Native Material 3 Expressive Switch calibrated to Aato's Obsidian / Alabaster accent palette
+ * with haptic confirmation on toggle.
  */
 @Composable
 fun AatoToggle(
@@ -292,63 +445,27 @@ fun AatoToggle(
     enabled: Boolean = true,
 ) {
     val view = LocalView.current
-    val progress by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = AatoMotion.DetentSpring,
-        label = "toggle_thumb",
-    )
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) AatoColors.Primary else AatoColors.SurfaceRaised,
-        animationSpec = tween(durationMillis = 160),
-        label = "toggle_track",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (checked) Color.Transparent else AatoColors.SurfaceBorder,
-        animationSpec = tween(durationMillis = 160),
-        label = "toggle_border",
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = when {
-            checked -> AatoColors.OnPrimary
-            AatoColors.IsDark -> AatoColors.SubInk
-            else -> Color.White
+    Switch(
+        checked = checked,
+        onCheckedChange = {
+            AatoHaptics.softTick(view)
+            onToggle()
         },
-        animationSpec = tween(durationMillis = 160),
-        label = "toggle_thumb_color",
+        enabled = enabled,
+        modifier = modifier,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = AatoColors.OnPrimary,
+            checkedTrackColor = AatoColors.Primary,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = if (AatoColors.IsDark) AatoColors.SubInk else Color.White,
+            uncheckedTrackColor = AatoColors.SurfaceRaised,
+            uncheckedBorderColor = AatoColors.SurfaceBorder,
+        ),
     )
-    val density = LocalDensity.current
-    val travelPx = with(density) { 18.dp.toPx() }
-
-    Box(
-        modifier = modifier
-            .size(width = 44.dp, height = 26.dp)
-            .semantics { role = Role.Switch }
-            .clip(CircleShape)
-            .background(trackColor)
-            .border(0.75.dp, borderColor, CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-            ) {
-                AatoHaptics.softTick(view)
-                onToggle()
-            }
-            .padding(3.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((travelPx * progress).roundToInt(), 0) }
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(thumbColor),
-        )
-    }
 }
 
 /**
- * Subtle 0.75dp inset row divider matching Bone's hairline hierarchy.
+ * Subtle 0.75dp inset row divider matching Aato's hairline hierarchy.
  */
 @Composable
 fun AatoHairlineDivider(
@@ -367,8 +484,7 @@ fun AatoHairlineDivider(
 }
 
 /**
- * Status dot with concentric radar pulse.
- * Zero idle animation overhead: `rememberInfiniteTransition` is ONLY allocated while `pulsing == true`.
+ * Minimal active indicator dot (only pulses while actively running).
  */
 @Composable
 fun AatoPulsingDot(

@@ -56,6 +56,7 @@ import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.ui.theme.AatoColors
+import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
 import java.util.Locale
@@ -67,18 +68,18 @@ private data class ModelPreset(
 
 private fun presetsForProvider(provider: String): List<ModelPreset> = when (provider) {
     ProviderClient.PROVIDER_OPENCODE_GO -> listOf(
-        ModelPreset("Fast", "deepseek-v4.1-flash-fast"),
+        ModelPreset("Fast", "muse-ember-1.1"),
         ModelPreset("Balanced", "deepseek-v4.1-flash"),
         ModelPreset("Smart", "kimi-k3.1-pro-fast"),
     )
     ProviderClient.PROVIDER_OPENCODE_ZEN -> listOf(
-        ModelPreset("Fast", "deepseek-v4.1-flash-fast"),
-        ModelPreset("Balanced", "deepseek-v4.1-flash"),
-        ModelPreset("Smart", "claude-sonnet-4-20250514"),
+        ModelPreset("Fast", "muse-ember-1.1-free"),
+        ModelPreset("Balanced", "muse-ember-1.1"),
+        ModelPreset("Smart", "claude-sonnet-5-6"),
     )
     ProviderClient.PROVIDER_OPENROUTER -> listOf(
-        ModelPreset("Fast", "google/gemini-2.5-flash"),
-        ModelPreset("Balanced", "deepseek/deepseek-v4.1-flash"),
+        ModelPreset("Fast", "meta/muse-ember-1.1"),
+        ModelPreset("Balanced", "google/gemini-2.5-flash"),
         ModelPreset("Smart", "anthropic/claude-sonnet-4"),
     )
     ProviderClient.PROVIDER_OPENAI -> listOf(
@@ -134,10 +135,18 @@ fun ModelPickerSheet(
     var models by remember(provider) {
         mutableStateOf(
             presets.map { p ->
+                val lower = p.modelId.lowercase(Locale.ROOT)
+                val proto = when {
+                    provider == ProviderClient.PROVIDER_OPENROUTER -> "chat-completions"
+                    provider == ProviderClient.PROVIDER_ANTHROPIC || lower.startsWith("claude-") -> "messages"
+                    provider == ProviderClient.PROVIDER_GEMINI || lower.startsWith("gemini-") -> "generate-content"
+                    lower.startsWith("muse-") || lower.startsWith("gpt-5") || lower.startsWith("gpt-6") -> "responses"
+                    else -> "chat-completions"
+                }
                 ProviderClient.ModelInfo(
                     id = p.modelId,
                     name = p.modelId,
-                    protocol = "chat-completions",
+                    protocol = proto,
                     baseUrl = "",
                     inputPricePerMillion = 0.0,
                     vision = true,
@@ -296,11 +305,10 @@ fun ModelPickerSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(40.dp)
                             .boneSurface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = AatoShapes.Small,
                                 background = bg,
-                                border = border,
                             )
                             .aatoPress(pressedScale = 0.95f, haptic = true) {
                                 selectModel(preset.modelId)
@@ -323,13 +331,12 @@ fun ModelPickerSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(46.dp)
                 .boneSurface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = AatoShapes.Small,
                     background = AatoColors.Surface,
-                    border = AatoColors.SurfaceBorder,
                 )
-                .padding(horizontal = 13.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
@@ -580,7 +587,7 @@ private fun ModelCatalogRow(
     onClick: () -> Unit,
 ) {
     val bg = if (selected) AatoColors.SurfaceRaised else AatoColors.Surface
-    val border = if (selected) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder
+    val border = if (selected) AatoColors.EmeraldStroke else Color.Transparent
     val priceLabel = if (model.inputPricePerMillion <= 0.0) {
         "Included"
     } else {
@@ -591,12 +598,12 @@ private fun ModelCatalogRow(
         modifier = Modifier
             .fillMaxWidth()
             .boneSurface(
-                shape = RoundedCornerShape(14.dp),
+                shape = AatoShapes.Small,
                 background = bg,
                 border = border,
             )
             .aatoPress(pressedScale = 0.98f, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -612,37 +619,16 @@ private fun ModelCatalogRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .boneSurface(
-                            shape = RoundedCornerShape(6.dp),
-                            background = AatoColors.Canvas,
-                            border = AatoColors.Hairline,
-                        )
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = model.protocolTag(),
-                        color = AatoColors.SubInk,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Text(
-                    text = priceLabel,
-                    style = TextStyle(
-                        color = AatoColors.Muted,
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = TABULAR_NUMS,
-                    ),
-                    maxLines = 1,
-                )
-            }
+            Text(
+                text = "${model.protocolTag()}  ·  $priceLabel",
+                style = TextStyle(
+                    color = AatoColors.SubInk,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = TABULAR_NUMS,
+                ),
+                maxLines = 1,
+            )
         }
         if (selected) {
             Box(

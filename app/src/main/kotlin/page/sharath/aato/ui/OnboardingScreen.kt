@@ -22,6 +22,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,11 +40,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,6 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,6 +86,7 @@ import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.ui.theme.AatoColors
+import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTypography
 
 private val ONBOARDING_PROVIDERS = listOf(
@@ -96,36 +99,20 @@ private val ONBOARDING_PROVIDERS = listOf(
     ProviderClient.PROVIDER_CUSTOM to "Custom",
 )
 
-private data class DemoCardSpec(
-    val title: String,
-    val subtitle: String,
-    val prompt: String,
-)
-
-private val DEMO_CARDS = listOf(
-    DemoCardSpec(
-        title = "Check battery & storage in Settings",
-        subtitle = "Watch Aato navigate Android Settings autonomously",
-        prompt = "Open Settings and check my battery level and storage usage.",
-    ),
-    DemoCardSpec(
-        title = "Summarize recent notifications & calendar",
-        subtitle = "Read on-device feeds silently without leaving chat",
-        prompt = "Summarize my recent notifications and check my calendar for upcoming events.",
-    ),
-    DemoCardSpec(
-        title = "Introduce yourself & save preferences",
-        subtitle = "Personalize /memory/values.md for future tasks",
-        prompt = "Introduce yourself briefly and ask me two quick questions so you can save my preferences in /memory/values.md.",
-    ),
-)
+private fun defaultModelHint(provider: String): String = when (provider) {
+    ProviderClient.PROVIDER_OPENCODE_GO -> "Default: muse-ember-1.1 (vision + tools)"
+    ProviderClient.PROVIDER_OPENCODE_ZEN -> "Default: muse-ember-1.1 (vision + tools)"
+    ProviderClient.PROVIDER_OPENROUTER -> "Default: meta/muse-ember-1.1 (vision + tools)"
+    ProviderClient.PROVIDER_OPENAI -> "Default: gpt-5-mini (vision + tools)"
+    ProviderClient.PROVIDER_ANTHROPIC -> "Default: claude-sonnet-4 (vision + tools)"
+    ProviderClient.PROVIDER_GEMINI -> "Default: gemini-2.5-flash (vision + tools)"
+    else -> "Any OpenAI-compatible vision endpoint"
+}
 
 /**
- * Calm, border-rimmed 4-step Obsidian/Alabaster setup wizard:
- * 1. Brain (Provider & live key verify)
- * 2. Hands (Screen control + Restricted Settings helper)
- * 3. Senses (Opt-in local connectors + alert permission)
- * 4. Ready (Curated first live-run demos)
+ * Streamlined 2-step Expressive onboarding:
+ * 1. Connect your model (provider + key + live test)
+ * 2. Give Aato hands (Accessibility + optional local senses + 1-tap launch)
  */
 @Composable
 fun OnboardingScreen(
@@ -149,21 +136,15 @@ fun OnboardingScreen(
     var step by remember { mutableIntStateOf(if (hasKey && !a11yReady) 1 else 0) }
     var verifying by remember { mutableStateOf(false) }
 
-    // Refresh runtime permission badges whenever user returns from system dialogs / settings
     var permRefreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                permRefreshTick++
-            }
+            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val postNotifGranted = remember(permRefreshTick) {
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
     val calAndContactsGranted = remember(permRefreshTick) {
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
@@ -175,10 +156,9 @@ fun OnboardingScreen(
     val calContactsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
-        val granted = result.values.any { it }
         app.prefs.calendarEnabled = result[Manifest.permission.READ_CALENDAR] == true
         app.prefs.contactsEnabled = result[Manifest.permission.READ_CONTACTS] == true
-        if (granted) AatoHaptics.confirm(view)
+        if (result.values.any { it }) AatoHaptics.confirm(view)
         permRefreshTick++
     }
 
@@ -199,19 +179,20 @@ fun OnboardingScreen(
             .imePadding()
             .padding(horizontal = 22.dp),
     ) {
-        // Top chrome: back button + 4-dot progress indicator + Skip
+        // Minimal top navigation chrome (back + 2-segment progress + Skip)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 10.dp),
+                .padding(top = 12.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.width(64.dp), contentAlignment = Alignment.CenterStart) {
+            Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.CenterStart) {
                 if (step > 0) {
                     AatoCircleIconButton(
-                        onClick = { step = (step - 1).coerceAtLeast(0) },
-                        size = 34.dp,
-                        contentDescription = "Previous step",
+                        onClick = { step = 0 },
+                        size = 36.dp,
+                        background = AatoColors.Surface,
+                        contentDescription = "Back",
                     ) {
                         ChevronIcon(direction = "left", color = AatoColors.Ink, size = 14.dp)
                     }
@@ -219,42 +200,42 @@ fun OnboardingScreen(
             }
             Row(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (i in 0 until 4) {
+                for (i in 0 until 2) {
                     val active = i == step
-                    val completed = i < step
-                    val width by animateDpAsState(
-                        targetValue = if (active) 22.dp else 6.dp,
-                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
-                        label = "step_dot_w_$i",
+                    val done = i < step
+                    val w by animateDpAsState(
+                        targetValue = if (active) 32.dp else 10.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                        label = "onb_prog_w_$i",
                     )
-                    val color by animateColorAsState(
+                    val c by animateColorAsState(
                         targetValue = when {
                             active -> AatoColors.Primary
-                            completed -> AatoColors.Emerald
+                            done -> AatoColors.Emerald
                             else -> AatoColors.Handle
                         },
-                        animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                        label = "step_dot_c_$i",
+                        animationSpec = tween(AatoMotion.FAST_MS),
+                        label = "onb_prog_c_$i",
                     )
                     Box(
                         modifier = Modifier
-                            .height(6.dp)
-                            .width(width)
+                            .height(5.dp)
+                            .width(w)
                             .clip(CircleShape)
-                            .background(color),
+                            .background(c),
                     )
                 }
             }
-            Box(modifier = Modifier.width(64.dp), contentAlignment = Alignment.CenterEnd) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .aatoPress(pressedScale = 0.94f, haptic = true) { onComplete() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("aato_onboarding_skip"),
+            Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.CenterEnd) {
+                TextButton(
+                    onClick = {
+                        AatoHaptics.softTick(view)
+                        onComplete()
+                    },
+                    modifier = Modifier.testTag("aato_onboarding_skip"),
                 ) {
                     Text(
                         text = "Skip",
@@ -265,38 +246,22 @@ fun OnboardingScreen(
             }
         }
 
-        // Living architectural brand mark
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            AatoOrb(
-                running = verifying,
-                needsYou = false,
-                ready = hasKey || a11yReady,
-                size = 52.dp,
-            )
-        }
-
-        // Zero-overlap Bone horizontal page stack between steps 0..3
         AnimatedContent(
             targetState = step,
             transitionSpec = {
                 val forward = targetState > initialState
                 val dur = if (forward) AatoMotion.PAGE_PUSH_MS else AatoMotion.PAGE_POP_MS
                 val spec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = dur, easing = AatoMotion.BoneEase)
-                slideInHorizontally(spec) { if (forward) it else -it }
-                    .togetherWith(slideOutHorizontally(spec) { if (forward) -it else it })
+                (slideInHorizontally(spec) { if (forward) it else -it } + fadeIn(tween(dur)))
+                    .togetherWith(slideOutHorizontally(spec) { if (forward) -it else it } + fadeOut(tween(140)))
             },
-            label = "onboarding_steps",
+            label = "onboarding_two_step",
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) { currentStep ->
-            when (currentStep) {
-                0 -> BrainStep(
+            if (currentStep == 0) {
+                ConnectModelStep(
                     provider = selectedProvider,
                     verifying = verifying,
                     onSelectProvider = { prov ->
@@ -306,9 +271,9 @@ fun OnboardingScreen(
                     onVerifyAndContinue = { keyInput, customBase, customModel, onStatus ->
                         val trimmed = keyInput.trim()
                         if (trimmed.isEmpty()) {
-                            onStatus(false, "Enter or paste an API key first.")
+                            onStatus(false, "Paste an API key first.")
                             AatoHaptics.reject(view)
-                            return@BrainStep
+                            return@ConnectModelStep
                         }
                         app.prefs.setApiKey(selectedProvider, trimmed)
                         if (selectedProvider == ProviderClient.PROVIDER_CUSTOM) {
@@ -323,10 +288,9 @@ fun OnboardingScreen(
                             }
                             verifying = false
                             result.onSuccess { msg ->
-                                val pretty = msg.replace(" (", " · ").removeSuffix(")")
-                                onStatus(true, pretty)
+                                onStatus(true, msg.replace(" (", " · ").removeSuffix(")"))
                                 AatoHaptics.confirm(view)
-                                delay(650L)
+                                delay(480L)
                                 step = 1
                             }.onFailure { err ->
                                 onStatus(false, err.message?.take(140) ?: "Connection failed.")
@@ -335,26 +299,27 @@ fun OnboardingScreen(
                         }
                     },
                     onContinueWithoutVerify = { keyInput, customBase, customModel ->
-                        if (keyInput.isNotBlank()) {
-                            app.prefs.setApiKey(selectedProvider, keyInput.trim())
-                        }
+                        if (keyInput.isNotBlank()) app.prefs.setApiKey(selectedProvider, keyInput.trim())
                         if (selectedProvider == ProviderClient.PROVIDER_CUSTOM) {
                             if (customBase.isNotBlank()) app.prefs.customBaseUrl = customBase.trim()
                             if (customModel.isNotBlank()) app.prefs.setModel(selectedProvider, customModel.trim())
                         }
-                        AatoHaptics.tick(view)
                         step = 1
                     },
                 )
-
-                1 -> HandsStep(
+            } else {
+                HandsAndLaunchStep(
                     a11yReady = a11yReady,
+                    notifListenerReady = notifListenerReady,
+                    notificationsEnabled = app.prefs.notificationsEnabled,
+                    calAndContactsGranted = calAndContactsGranted,
+                    calendarEnabled = app.prefs.calendarEnabled && app.prefs.contactsEnabled,
+                    smsGranted = smsGranted,
+                    smsEnabled = app.prefs.smsEnabled,
                     onOpenAccessibility = {
-                        AatoHaptics.tick(view)
                         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
                     onOpenAppInfo = {
-                        AatoHaptics.tick(view)
                         ctx.startActivity(
                             Intent(
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -362,23 +327,10 @@ fun OnboardingScreen(
                             ),
                         )
                     },
-                    onContinue = {
-                        AatoHaptics.confirm(view)
-                        step = 2
-                    },
-                )
-
-                2 -> SensesStep(
-                    notifListenerReady = notifListenerReady,
-                    notificationsEnabled = app.prefs.notificationsEnabled,
-                    calAndContactsGranted = calAndContactsGranted,
-                    calendarEnabled = app.prefs.calendarEnabled && app.prefs.contactsEnabled,
-                    smsGranted = smsGranted,
-                    smsEnabled = app.prefs.smsEnabled,
-                    postNotifGranted = postNotifGranted,
                     onToggleNotifications = {
                         if (!notifListenerReady) {
                             app.prefs.notificationsEnabled = true
+                            onRequestNotifPermission()
                             ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         } else {
                             app.prefs.notificationsEnabled = !app.prefs.notificationsEnabled
@@ -405,24 +357,13 @@ fun OnboardingScreen(
                             app.prefs.smsEnabled = !app.prefs.smsEnabled
                         }
                     },
-                    onRequestAlertsPermission = {
-                        AatoHaptics.tick(view)
-                        onRequestNotifPermission()
-                    },
-                    onContinue = {
-                        AatoHaptics.confirm(view)
-                        step = 3
-                    },
-                )
-
-                else -> ReadyDemoStep(
-                    onRunDemo = { prompt ->
-                        AatoHaptics.confirm(view)
-                        onRunDemoPrompt(prompt)
-                    },
-                    onOpenBlankChat = {
+                    onLaunchChat = {
                         AatoHaptics.confirm(view)
                         onComplete()
+                    },
+                    onRunStarter = { prompt ->
+                        AatoHaptics.confirm(view)
+                        onRunDemoPrompt(prompt)
                     },
                 )
             }
@@ -431,7 +372,7 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun BrainStep(
+private fun ConnectModelStep(
     provider: String,
     verifying: Boolean,
     onSelectProvider: (String) -> Unit,
@@ -457,74 +398,78 @@ private fun BrainStep(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Text(
-                text = "Connect your brain",
-                style = AatoTypography.headlineSmall,
-                color = AatoColors.Ink,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Bring your own LLM key. Encrypted in Android Keystore and sent only to your chosen provider.",
-                style = AatoTypography.bodySmall,
-                color = AatoColors.SubInk,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-
-            // Provider pills
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ONBOARDING_PROVIDERS.forEach { (id, label) ->
-                    val selected = id == provider
-                    val bg by animateColorAsState(
-                        targetValue = if (selected) AatoColors.Primary else AatoColors.Surface,
-                        animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                        label = "prov_bg_$id",
-                    )
-                    val fg by animateColorAsState(
-                        targetValue = if (selected) AatoColors.OnPrimary else AatoColors.Ink,
-                        animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                        label = "prov_fg_$id",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .boneSurface(
-                                shape = RoundedCornerShape(99.dp),
-                                background = bg,
-                                border = if (selected) Color.Transparent else AatoColors.SurfaceBorder,
-                            )
-                            .aatoPress(pressedScale = 0.95f) { onSelectProvider(id) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = AatoTypography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = fg,
-                        )
-                    }
-                }
+            // Left-aligned editorial hero (brand mark + display headline)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AatoOrb(
+                    running = verifying,
+                    needsYou = false,
+                    ready = apiKey.isNotBlank(),
+                    size = 56.dp,
+                )
+                Text(
+                    text = "Meet Aato.",
+                    style = AatoTypography.displaySmall,
+                    fontSize = 34.sp,
+                    lineHeight = 38.sp,
+                    color = AatoColors.Ink,
+                )
+                Text(
+                    text = "Your phone, on autopilot. Bring your own API key — encrypted locally in Android Keystore, zero cloud middleman.",
+                    style = AatoTypography.bodyMedium,
+                    color = AatoColors.SubInk,
+                )
             }
 
-            Spacer(Modifier.height(14.dp))
+            // Expressive horizontal provider selector (G2 squircles, borderless tonal contrast)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ONBOARDING_PROVIDERS.forEach { (id, label) ->
+                        val selected = id == provider
+                        val bg by animateColorAsState(
+                            targetValue = if (selected) AatoColors.Primary else AatoColors.Surface,
+                            animationSpec = tween(AatoMotion.FAST_MS),
+                            label = "onb_prov_bg_$id",
+                        )
+                        val fg by animateColorAsState(
+                            targetValue = if (selected) AatoColors.OnPrimary else AatoColors.Ink,
+                            animationSpec = tween(AatoMotion.FAST_MS),
+                            label = "onb_prov_fg_$id",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .boneSurface(shape = AatoShapes.Small, background = bg)
+                                .aatoPress(pressedScale = 0.95f) { onSelectProvider(id) }
+                                .padding(horizontal = 15.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = AatoTypography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = fg,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = defaultModelHint(provider),
+                    style = AatoTypography.bodySmall,
+                    color = AatoColors.Muted,
+                )
+            }
 
-            // API Key Bone Card
+            // Key Input Card (G2 Large Squircle, clean tonal layering)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .boneSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        background = AatoColors.Surface,
-                        border = AatoColors.SurfaceBorder,
-                    )
-                    .padding(16.dp),
+                    .boneSurface(shape = AatoShapes.Large, background = AatoColors.Surface)
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -533,32 +478,27 @@ private fun BrainStep(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${providerDisplayName(provider).uppercase()} API KEY",
-                        style = AatoTypography.labelSmall,
-                        color = AatoColors.Muted,
+                        text = "${providerDisplayName(provider)} API key",
+                        style = AatoTypography.titleMedium,
+                        color = AatoColors.Ink,
                     )
-                    Box(
-                        modifier = Modifier
-                            .boneSurface(
-                                shape = RoundedCornerShape(99.dp),
-                                background = AatoColors.SurfaceRaised,
-                                border = AatoColors.SurfaceBorder,
-                            )
-                            .aatoPress(pressedScale = 0.93f, haptic = true) {
-                                val cm = ctx.getSystemService(ClipboardManager::class.java)
-                                val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
-                                if (pasted.isNotEmpty()) {
-                                    apiKey = pasted
-                                    verifyOk = null
-                                    verifyMsg = ""
-                                }
+                    AatoTonalButton(
+                        onClick = {
+                            val cm = ctx.getSystemService(ClipboardManager::class.java)
+                            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                apiKey = pasted
+                                verifyOk = null
+                                verifyMsg = ""
                             }
-                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        },
+                        height = 34.dp,
+                        shape = AatoShapes.ExtraSmall,
                     ) {
                         Text(
                             text = "Paste",
                             style = AatoTypography.labelMedium,
-                            color = AatoColors.Ink,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -566,22 +506,18 @@ private fun BrainStep(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .boneSurface(
-                            shape = RoundedCornerShape(14.dp),
-                            background = AatoColors.Canvas,
-                            border = AatoColors.SurfaceBorder,
-                        )
-                        .padding(horizontal = 13.dp),
+                        .height(50.dp)
+                        .boneSurface(shape = AatoShapes.Small, background = AatoColors.Canvas)
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     KeyIcon(color = AatoColors.Muted, size = 16.dp)
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (apiKey.isEmpty()) {
                             Text(
-                                text = "Paste API key…",
-                                style = AatoTypography.bodyMedium,
+                                text = "sk-…",
+                                style = AatoTypography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                                 color = AatoColors.Muted,
                             )
                         }
@@ -607,32 +543,27 @@ private fun BrainStep(
                     }
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .aatoPress(pressedScale = 0.90f, haptic = true) { showKey = !showKey },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (showKey) {
-                            EyeOffIcon(color = AatoColors.SubInk, size = 16.dp)
-                        } else {
-                            EyeIcon(color = AatoColors.SubInk, size = 16.dp)
-                        }
+                        if (showKey) EyeOffIcon(color = AatoColors.SubInk, size = 16.dp)
+                        else EyeIcon(color = AatoColors.SubInk, size = 16.dp)
                     }
                 }
 
                 if (provider == ProviderClient.PROVIDER_CUSTOM) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OnboardingCompactField(
-                            value = customBaseUrl,
-                            onValueChange = { customBaseUrl = it },
-                            placeholder = "Base URL (e.g. https://api.example.com/v1)",
-                        )
-                        OnboardingCompactField(
-                            value = customModel,
-                            onValueChange = { customModel = it },
-                            placeholder = "Model ID (e.g. gpt-4o)",
-                        )
-                    }
+                    OnboardingInputField(
+                        value = customBaseUrl,
+                        onValueChange = { customBaseUrl = it },
+                        placeholder = "Base URL (https://api.example.com/v1)",
+                    )
+                    OnboardingInputField(
+                        value = customModel,
+                        onValueChange = { customModel = it },
+                        placeholder = "Model ID (e.g. gpt-4o)",
+                    )
                 }
 
                 AnimatedVisibility(
@@ -650,27 +581,16 @@ private fun BrainStep(
                         false -> AatoColors.DangerTint
                         null -> AatoColors.SurfaceRaised
                     }
-                    val statusBorder = when (verifyOk) {
-                        true -> AatoColors.EmeraldStroke
-                        false -> AatoColors.DangerStroke
-                        null -> AatoColors.SurfaceBorder
-                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .boneSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                background = statusBg,
-                                border = statusBorder,
-                            )
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .boneSurface(shape = AatoShapes.ExtraSmall, background = statusBg)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        when (verifyOk) {
-                            true -> CheckIcon(color = AatoColors.Emerald, size = 14.dp)
-                            null -> AatoPulsingDot(color = AatoColors.Emerald, pulsing = true, size = 6.dp)
-                            false -> Box(Modifier.size(6.dp).clip(CircleShape).background(AatoColors.Danger))
+                        if (verifyOk == true) {
+                            CheckIcon(color = AatoColors.Emerald, size = 14.dp)
                         }
                         Text(
                             text = verifyMsg,
@@ -685,47 +605,46 @@ private fun BrainStep(
             }
         }
 
-        // Bottom CTA
+        // Bottom Expressive CTA
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val canVerify = apiKey.isNotBlank() && !verifying
-            Box(
+            AatoPrimaryButton(
+                onClick = {
+                    onVerifyAndContinue(apiKey, customBaseUrl, customModel) { ok, msg ->
+                        verifyOk = ok
+                        verifyMsg = msg
+                    }
+                },
+                enabled = canVerify,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .boneSurface(
-                        shape = RoundedCornerShape(16.dp),
-                        background = if (canVerify) AatoColors.Primary else AatoColors.SurfaceRaised,
-                        border = if (canVerify) Color.Transparent else AatoColors.SurfaceBorder,
-                    )
-                    .aatoPress(enabled = canVerify, pressedScale = 0.97f) {
-                        onVerifyAndContinue(apiKey, customBaseUrl, customModel) { ok, msg ->
-                            verifyOk = ok
-                            verifyMsg = msg
-                        }
-                    }
                     .testTag("aato_onboarding_verify_btn"),
-                contentAlignment = Alignment.Center,
             ) {
+                if (verifying) {
+                    CircularProgressIndicator(
+                        color = AatoColors.OnPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
                 Text(
                     text = if (verifying) "Testing connection…" else "Test & Continue",
                     style = AatoTypography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (canVerify) AatoColors.OnPrimary else AatoColors.Muted,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .aatoPress(pressedScale = 0.95f) {
-                        onContinueWithoutVerify(apiKey, customBaseUrl, customModel)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            TextButton(
+                onClick = {
+                    AatoHaptics.softTick(view)
+                    onContinueWithoutVerify(apiKey, customBaseUrl, customModel)
+                },
             ) {
                 Text(
                     text = if (apiKey.isNotBlank()) "Continue without testing" else "I'll add a key later",
@@ -738,7 +657,279 @@ private fun BrainStep(
 }
 
 @Composable
-private fun OnboardingCompactField(
+private fun HandsAndLaunchStep(
+    a11yReady: Boolean,
+    notifListenerReady: Boolean,
+    notificationsEnabled: Boolean,
+    calAndContactsGranted: Boolean,
+    calendarEnabled: Boolean,
+    smsGranted: Boolean,
+    smsEnabled: Boolean,
+    onOpenAccessibility: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onToggleNotifications: () -> Unit,
+    onToggleCalContacts: () -> Unit,
+    onToggleSms: () -> Unit,
+    onLaunchChat: () -> Unit,
+    onRunStarter: (String) -> Unit,
+) {
+    val view = LocalView.current
+    var showRestrictedHelp by remember { mutableStateOf(false) }
+
+    LaunchedEffect(a11yReady) {
+        if (a11yReady) AatoHaptics.confirm(view)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (a11yReady) "You're ready to roll." else "Give Aato hands.",
+                    style = AatoTypography.displaySmall,
+                    fontSize = 30.sp,
+                    lineHeight = 35.sp,
+                    color = AatoColors.Ink,
+                )
+                Text(
+                    text = if (a11yReady) {
+                        "Screen control is live. Press Volume Down anytime to immediately halt Aato."
+                    } else {
+                        "Enable Aato Control in Android Accessibility so it can inspect apps and tap for you. Passwords are always masked."
+                    },
+                    style = AatoTypography.bodyMedium,
+                    color = AatoColors.SubInk,
+                )
+            }
+
+            // Screen Control Primary Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .boneSurface(
+                        shape = AatoShapes.Large,
+                        background = if (a11yReady) AatoColors.EmeraldTint else AatoColors.Surface,
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Screen Control",
+                            style = AatoTypography.titleMedium,
+                            color = AatoColors.Ink,
+                        )
+                        Text(
+                            text = if (a11yReady) "Active · Volume Down kills anytime" else "Required to navigate apps",
+                            style = AatoTypography.bodySmall,
+                            color = if (a11yReady) AatoColors.Emerald else AatoColors.SubInk,
+                        )
+                    }
+                    if (a11yReady) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(AatoColors.Emerald),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CheckIcon(color = Color.White, size = 16.dp)
+                        }
+                    }
+                }
+
+                if (!a11yReady) {
+                    AatoPrimaryButton(
+                        onClick = onOpenAccessibility,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 48.dp,
+                    ) {
+                        Text(
+                            text = "Open Accessibility Settings",
+                            style = AatoTypography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = if (showRestrictedHelp) "Hide sideload help" else "Grayed out on Android 15+? Allow restricted settings",
+                        style = AatoTypography.labelMedium,
+                        color = AatoColors.SubInk,
+                        modifier = Modifier
+                            .clip(AatoShapes.ExtraSmall)
+                            .clickable { showRestrictedHelp = !showRestrictedHelp }
+                            .padding(vertical = 4.dp),
+                    )
+                    AnimatedVisibility(visible = showRestrictedHelp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .boneSurface(shape = AatoShapes.Small, background = AatoColors.SurfaceRaised)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Open App Info → tap ⋮ (top right) → Allow restricted settings, then return to Accessibility.",
+                                style = AatoTypography.bodySmall,
+                                color = AatoColors.SubInk,
+                            )
+                            AatoTonalButton(
+                                onClick = onOpenAppInfo,
+                                height = 40.dp,
+                                containerColor = AatoColors.Surface,
+                            ) {
+                                Text("Open App Info", style = AatoTypography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Optional Local Context Connectors (non-blocking, crisp Material 3 Switches)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .boneSurface(shape = AatoShapes.Large, background = AatoColors.Surface)
+                    .padding(vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Optional local context",
+                    style = AatoTypography.labelMedium,
+                    color = AatoColors.Muted,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+                OnboardingSenseRow(
+                    title = "Notifications",
+                    subtitle = "Receipts, bookings & deliveries",
+                    checked = notifListenerReady && notificationsEnabled,
+                    onToggle = onToggleNotifications,
+                )
+                AatoHairlineDivider(startInset = 18.dp, endInset = 18.dp)
+                OnboardingSenseRow(
+                    title = "Calendar & Contacts",
+                    subtitle = "Schedule & people lookup",
+                    checked = calAndContactsGranted && calendarEnabled,
+                    onToggle = onToggleCalContacts,
+                )
+                AatoHairlineDivider(startInset = 18.dp, endInset = 18.dp)
+                OnboardingSenseRow(
+                    title = "SMS",
+                    subtitle = "Read receipts & travel codes locally",
+                    checked = smsGranted && smsEnabled,
+                    onToggle = onToggleSms,
+                )
+            }
+
+            // Instant Starter Prompts once ready
+            if (a11yReady) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Try a live run",
+                        style = AatoTypography.labelMedium,
+                        color = AatoColors.Muted,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .boneSurface(shape = ContinuousRoundedRectangle(18.dp), background = AatoColors.Surface)
+                                .aatoPress(pressedScale = 0.96f, haptic = true) {
+                                    onRunStarter("Open Settings and check my battery level and storage usage.")
+                                }
+                                .padding(14.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Battery & storage", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold, color = AatoColors.Ink)
+                                Text("Navigate Settings live", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .boneSurface(shape = ContinuousRoundedRectangle(18.dp), background = AatoColors.Surface)
+                                .aatoPress(pressedScale = 0.96f, haptic = true) {
+                                    onRunStarter("Summarize my recent notifications and upcoming calendar events.")
+                                }
+                                .padding(14.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Daily brief", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold, color = AatoColors.Ink)
+                                Text("Scan alerts & calendar", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Launch CTA
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 14.dp),
+        ) {
+            AatoPrimaryButton(
+                onClick = onLaunchChat,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (a11yReady) "Start chatting" else "Finish later & open chat",
+                    style = AatoTypography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingSenseRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = AatoTypography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = AatoColors.Ink,
+            )
+            Text(
+                text = subtitle,
+                style = AatoTypography.bodySmall,
+                color = AatoColors.SubInk,
+            )
+        }
+        AatoToggle(checked = checked, onToggle = onToggle)
+    }
+}
+
+@Composable
+private fun OnboardingInputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -746,13 +937,9 @@ private fun OnboardingCompactField(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .boneSurface(
-                shape = RoundedCornerShape(12.dp),
-                background = AatoColors.Canvas,
-                border = AatoColors.SurfaceBorder,
-            )
-            .padding(horizontal = 12.dp),
+            .height(46.dp)
+            .boneSurface(shape = AatoShapes.Small, background = AatoColors.Canvas)
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) {
@@ -775,524 +962,5 @@ private fun OnboardingCompactField(
             cursorBrush = SolidColor(AatoColors.Primary),
             modifier = Modifier.fillMaxWidth(),
         )
-    }
-}
-
-@Composable
-private fun HandsStep(
-    a11yReady: Boolean,
-    onOpenAccessibility: () -> Unit,
-    onOpenAppInfo: () -> Unit,
-    onContinue: () -> Unit,
-) {
-    val view = LocalView.current
-    LaunchedEffect(a11yReady) {
-        if (a11yReady) AatoHaptics.confirm(view)
-    }
-
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "Give Aato hands",
-                style = AatoTypography.headlineSmall,
-                color = AatoColors.Ink,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Accessibility lets Aato inspect screens and tap for you. Press Volume Down at any instant to stop immediately.",
-                style = AatoTypography.bodySmall,
-                color = AatoColors.SubInk,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(20.dp))
-
-            if (a11yReady) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .boneSurface(
-                            shape = RoundedCornerShape(20.dp),
-                            background = AatoColors.EmeraldTint,
-                            border = AatoColors.EmeraldStroke,
-                        )
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .boneSurface(
-                                shape = CircleShape,
-                                background = AatoColors.Canvas,
-                                border = AatoColors.EmeraldStroke,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CheckIcon(color = AatoColors.Emerald, size = 16.dp)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Screen control is active",
-                            style = AatoTypography.titleMedium,
-                            color = AatoColors.Ink,
-                        )
-                        Text(
-                            text = "Aato Control is connected and ready.",
-                            style = AatoTypography.bodySmall,
-                            color = AatoColors.SubInk,
-                        )
-                    }
-                }
-            } else {
-                // Big primary Enable Screen Control button
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .boneSurface(
-                            shape = RoundedCornerShape(16.dp),
-                            background = AatoColors.Primary,
-                            border = Color.Transparent,
-                        )
-                        .aatoPress(pressedScale = 0.97f, onClick = onOpenAccessibility)
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    TouchControlIcon(color = AatoColors.OnPrimary, size = 18.dp)
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = "Enable Screen Control",
-                        style = AatoTypography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AatoColors.OnPrimary,
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // Inline 3-step Restricted Settings Helper card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .boneSurface(
-                            shape = RoundedCornerShape(20.dp),
-                            background = AatoColors.Surface,
-                            border = AatoColors.SurfaceBorder,
-                        )
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "SIDELOADED? RESTRICTED SETTINGS HELPER",
-                        style = AatoTypography.labelSmall,
-                        color = AatoColors.Muted,
-                    )
-                    HelperStepRow("1", "Tap Open App Info below")
-                    HelperStepRow("2", "Tap ⋮ (top-right) → Allow restricted settings")
-                    HelperStepRow("3", "Return to Accessibility and enable Aato Control")
-
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .boneSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                background = AatoColors.SurfaceRaised,
-                                border = AatoColors.SurfaceBorder,
-                            )
-                            .aatoPress(pressedScale = 0.97f, onClick = onOpenAppInfo)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Open App Info",
-                            style = AatoTypography.labelLarge,
-                            color = AatoColors.Ink,
-                        )
-                        ChevronIcon(direction = "right", color = AatoColors.SubInk, size = 13.dp)
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (a11yReady) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .boneSurface(
-                            shape = RoundedCornerShape(16.dp),
-                            background = AatoColors.Primary,
-                            border = Color.Transparent,
-                        )
-                        .aatoPress(pressedScale = 0.97f, onClick = onContinue),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Continue",
-                        style = AatoTypography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AatoColors.OnPrimary,
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .aatoPress(pressedScale = 0.95f, onClick = onContinue)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = "Set up later",
-                        style = AatoTypography.labelLarge,
-                        color = AatoColors.SubInk,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HelperStepRow(num: String, text: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .boneSurface(
-                    shape = CircleShape,
-                    background = AatoColors.Canvas,
-                    border = AatoColors.SurfaceBorder,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = num,
-                style = AatoTypography.labelSmall,
-                color = AatoColors.SubInk,
-            )
-        }
-        Text(
-            text = text,
-            style = AatoTypography.bodySmall,
-            color = AatoColors.Ink,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun SensesStep(
-    notifListenerReady: Boolean,
-    notificationsEnabled: Boolean,
-    calAndContactsGranted: Boolean,
-    calendarEnabled: Boolean,
-    smsGranted: Boolean,
-    smsEnabled: Boolean,
-    postNotifGranted: Boolean,
-    onToggleNotifications: () -> Unit,
-    onToggleCalContacts: () -> Unit,
-    onToggleSms: () -> Unit,
-    onRequestAlertsPermission: () -> Unit,
-    onContinue: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "Optional senses",
-                style = AatoTypography.headlineSmall,
-                color = AatoColors.Ink,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "On-device only · zero telemetry",
-                style = AatoTypography.labelMedium,
-                color = AatoColors.Emerald,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SenseToggleCard(
-                    title = "Notifications Ledger",
-                    subtitle = if (notifListenerReady) "Recording locally for instant search" else "Log payment, delivery & booking alerts",
-                    checked = notifListenerReady && notificationsEnabled,
-                    onToggle = onToggleNotifications,
-                    icon = { BellIcon(color = AatoColors.Ink, size = 18.dp) },
-                )
-                SenseToggleCard(
-                    title = "Calendar & Contacts",
-                    subtitle = if (calAndContactsGranted) "Ready for scheduling & lookups" else "Check upcoming trips, meetings & contacts",
-                    checked = calAndContactsGranted && calendarEnabled,
-                    onToggle = onToggleCalContacts,
-                    icon = { CalendarIcon(color = AatoColors.Ink, size = 18.dp) },
-                )
-                SenseToggleCard(
-                    title = "SMS Messages",
-                    subtitle = if (smsGranted) "Local read access granted" else "Summarize bank alerts & delivery texts",
-                    checked = smsGranted && smsEnabled,
-                    onToggle = onToggleSms,
-                    icon = { MessageIcon(color = AatoColors.Ink, size = 18.dp) },
-                )
-
-                // Allow Aato Alerts (POST_NOTIFICATIONS)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .boneSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            background = if (postNotifGranted) AatoColors.EmeraldTint else AatoColors.Surface,
-                            border = if (postNotifGranted) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
-                        )
-                        .aatoPress(enabled = !postNotifGranted, pressedScale = 0.98f, onClick = onRequestAlertsPermission)
-                        .padding(horizontal = 15.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .boneSurface(
-                                shape = CircleShape,
-                                background = AatoColors.Canvas,
-                                border = AatoColors.SurfaceBorder,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (postNotifGranted) {
-                            CheckIcon(color = AatoColors.Emerald, size = 15.dp)
-                        } else {
-                            BoltIcon(color = AatoColors.Ink, size = 16.dp)
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Allow Aato Alerts",
-                            style = AatoTypography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AatoColors.Ink,
-                        )
-                        Text(
-                            text = if (postNotifGranted) "Live progress & approval pings enabled" else "Ping you when tasks finish or need approval",
-                            style = AatoTypography.bodySmall,
-                            color = AatoColors.SubInk,
-                        )
-                    }
-                    if (!postNotifGranted) {
-                        ChevronIcon(direction = "right", color = AatoColors.SubInk, size = 13.dp)
-                    }
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 14.dp)
-                .height(52.dp)
-                .boneSurface(
-                    shape = RoundedCornerShape(16.dp),
-                    background = AatoColors.Primary,
-                    border = Color.Transparent,
-                )
-                .aatoPress(pressedScale = 0.97f, onClick = onContinue),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Continue",
-                style = AatoTypography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = AatoColors.OnPrimary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SenseToggleCard(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
-    icon: @Composable () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .boneSurface(
-                shape = RoundedCornerShape(18.dp),
-                background = AatoColors.Surface,
-                border = if (checked) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
-            )
-            .aatoPress(pressedScale = 0.98f, onClick = onToggle)
-            .padding(horizontal = 15.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .boneSurface(
-                    shape = CircleShape,
-                    background = AatoColors.Canvas,
-                    border = AatoColors.SurfaceBorder,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            icon()
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = AatoTypography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = AatoColors.Ink,
-            )
-            Text(
-                text = subtitle,
-                style = AatoTypography.bodySmall,
-                color = AatoColors.SubInk,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        AatoToggle(checked = checked, onToggle = onToggle)
-    }
-}
-
-@Composable
-private fun ReadyDemoStep(
-    onRunDemo: (String) -> Unit,
-    onOpenBlankChat: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "Ready to roll",
-                style = AatoTypography.headlineSmall,
-                color = AatoColors.Ink,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Try a live task to see Aato in action, or jump straight into a blank chat.",
-                style = AatoTypography.bodySmall,
-                color = AatoColors.SubInk,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                DEMO_CARDS.forEachIndexed { idx, card ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .boneSurface(
-                                shape = RoundedCornerShape(18.dp),
-                                background = AatoColors.Surface,
-                                border = AatoColors.SurfaceBorder,
-                            )
-                            .aatoPress(pressedScale = 0.97f, haptic = true) { onRunDemo(card.prompt) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .boneSurface(
-                                    shape = CircleShape,
-                                    background = AatoColors.Canvas,
-                                    border = AatoColors.SurfaceBorder,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when (idx) {
-                                0 -> BoltIcon(color = AatoColors.Ink, size = 16.dp)
-                                1 -> BellIcon(color = AatoColors.Ink, size = 16.dp)
-                                else -> SparkIcon(color = AatoColors.Ink, size = 16.dp)
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = card.title,
-                                style = AatoTypography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AatoColors.Ink,
-                            )
-                            Text(
-                                text = card.subtitle,
-                                style = AatoTypography.bodySmall,
-                                color = AatoColors.SubInk,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        ChevronIcon(direction = "right", color = AatoColors.Muted, size = 13.dp)
-                    }
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 14.dp)
-                .height(52.dp)
-                .boneSurface(
-                    shape = RoundedCornerShape(16.dp),
-                    background = AatoColors.Primary,
-                    border = Color.Transparent,
-                )
-                .aatoPress(pressedScale = 0.97f, onClick = onOpenBlankChat)
-                .testTag("aato_onboarding_finish"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Open Blank Chat",
-                style = AatoTypography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = AatoColors.OnPrimary,
-            )
-        }
     }
 }

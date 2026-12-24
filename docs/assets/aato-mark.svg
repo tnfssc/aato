@@ -1,44 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="96" height="96">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#191B23"/>
-      <stop offset="100%" stop-color="#0A0B0F"/>
-    </linearGradient>
-    <linearGradient id="canopy" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FDE047"/>
-      <stop offset="55%" stop-color="#FBBF24"/>
-      <stop offset="100%" stop-color="#F59E0B"/>
-    </linearGradient>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#10B981"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1C202B"/>
-      <stop offset="100%" stop-color="#0B0D12"/>
-    </linearGradient>
-    <radialGradient id="lampGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FEF9C3" stop-opacity="0.72"/>
-      <stop offset="55%" stop-color="#34D399" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect x="0" y="0" width="108" height="108" rx="26" fill="url(#bg)"/>
-  <rect x="8.5" y="42.5" width="11.5" height="8.5" rx="4.2" fill="#E4E4EA"/>
-  <rect x="88.0" y="42.5" width="11.5" height="8.5" rx="4.2" fill="#E4E4EA"/>
-  <path fill="url(#canopy)" d="M54,11.5 C30.0,11.5 20.0,19.8 17.2,36.2 L14.8,53.2 L93.2,53.2 L90.8,36.2 C88.0,19.8 78.0,11.5 54,11.5 Z"/>
-  <path fill="url(#glass)" d="M54,21.5 C68.8,21.5 77.2,26.2 79.0,36.4 L80.8,48.2 L27.2,48.2 L29.0,36.4 C30.8,26.2 39.2,21.5 54,21.5 Z"/>
-  <path d="M34.5,45.8 L45.0,24.2 L52.0,24.2 L41.5,45.8 Z" fill="#FFFFFF" opacity="0.12"/>
-  <path d="M46.5,45.8 L54.5,29.2 L58.0,29.2 L50.0,45.8 Z" fill="#FFFFFF" opacity="0.06"/>
-  <path fill="url(#body)" d="M14.8,56.0 L93.2,56.0 L91.4,68.2 C89.8,78.4 81.8,84.4 71.2,84.4 L36.8,84.4 C26.2,84.4 18.2,78.4 16.6,68.2 Z"/>
-  <rect x="18.0" y="56.0" width="72.0" height="3.4" rx="1.7" fill="#FBBF24" opacity="0.92"/>
-  <circle cx="28.0" cy="70.2" r="3.6" fill="#FDE047"/>
-  <circle cx="80.0" cy="70.2" r="3.6" fill="#FDE047"/>
-  <circle cx="54" cy="70.2" r="15.5" fill="url(#lampGlow)"/>
-  <circle cx="54" cy="70.2" r="10.2" fill="#0B0D12"/>
-  <circle cx="54" cy="70.2" r="7.6" fill="#FFFBEB"/>
-  <circle cx="51.5" cy="67.7" r="2.3" fill="#FFFFFF"/>
-  <path d="M44.5,84.4 C44.5,80.0 63.5,80.0 63.5,84.4 Z" fill="#0B0D12"/>
-  <rect x="47.5" y="83.4" width="13.0" height="14.2" rx="5.5" fill="#272A35" stroke="#0B0D12" stroke-width="2.2"/>
-  <line x1="54" y1="86.5" x2="54" y2="94.5" stroke="#52566A" stroke-width="2" stroke-linecap="round"/>
+  <rect width="108" height="108" rx="26" fill="#111216"/>
+  <path fill="#FACC15" fill-rule="evenodd" d="M54,20 C31,20 21,31 21,52 L87,52 C87,31 77,20 54,20 Z M54,31 C65.5,31 72,36.5 73.5,45 L34.5,45 C36,36.5 42.5,31 54,31 Z"/>
+  <path fill="#10B981" fill-rule="evenodd" d="M21,57 L87,57 L87,67 C87,78.5 77.5,87 66,87 L42,87 C30.5,87 21,78.5 21,67 Z M54,63 A9,9 0 1,0 54,81 A9,9 0 1,0 54,63 Z"/>
 </svg>

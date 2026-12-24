@@ -223,6 +223,12 @@ object ModelPricing {
     )
 
     private val rules: List<Pair<(String) -> Boolean, Rates>> = listOf(
+        // Meta Muse
+        ({ id: String -> id.contains("muse-ember") && id.contains("free") }) to Rates(0.0, 0.0, 0.0),
+        ({ id: String -> id.contains("muse-ember") }) to Rates(0.07, 0.35, 0.002),
+        ({ id: String -> id.contains("muse-glimmer") }) to Rates(0.30, 1.20, 0.03),
+        ({ id: String -> id.contains("muse-spark") }) to Rates(1.25, 5.0, 0.125),
+
         // DeepSeek
         ({ id: String -> id.contains("deepseek") && id.contains("flash") }) to Rates(0.14, 0.55, 0.035),
         ({ id: String -> id.contains("deepseek") && (id.contains("r1") || id.contains("reasoner")) }) to Rates(0.55, 2.19, 0.14),

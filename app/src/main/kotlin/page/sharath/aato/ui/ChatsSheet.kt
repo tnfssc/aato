@@ -55,6 +55,7 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.data.ChatStore
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.ui.theme.AatoColors
+import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
 
@@ -129,8 +130,8 @@ fun ChatsSheet(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Bone Header
         Row(
@@ -187,17 +188,16 @@ fun ChatsSheet(
             )
         }
 
-        // 3-Column Triage Summary Strip
+        // 3-Column Triage Summary Strip (borderless tonal G2 squircle)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
                 .boneSurface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = AatoShapes.Medium,
                     background = AatoColors.Surface,
-                    border = AatoColors.SurfaceBorder,
                 )
-                .padding(vertical = 10.dp),
+                .padding(vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TriageMetric(

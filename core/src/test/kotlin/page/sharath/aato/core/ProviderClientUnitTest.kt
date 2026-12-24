@@ -518,6 +518,11 @@ class ProviderClientUnitTest {
         assertTrue(anthropic.any { it.id.startsWith("claude-") && it.protocol == "messages" })
         assertTrue(gemini.any { it.id.startsWith("gemini-") && it.protocol == "generate-content" })
 
+        assertEquals("muse-ember-1.1", ProviderClient.DEFAULT_OPENCODE_MODEL)
+        assertEquals("meta/muse-ember-1.1", ProviderClient.DEFAULT_OPENROUTER_MODEL)
+        assertEquals(0.07, ModelPricing.ratesFor("muse-ember-1.1")!!.inputPerMillion, 0.0001)
+        assertEquals(0.07, ModelPricing.ratesFor("meta/muse-ember-1.1")!!.inputPerMillion, 0.0001)
+        assertEquals(0.0, ModelPricing.ratesFor("muse-ember-1.1-free")!!.inputPerMillion, 0.0001)
         assertNotNull(ModelPricing.ratesFor("deepseek/deepseek-v4.1-flash"))
         assertNotNull(ModelPricing.ratesFor("claude-sonnet-4-20250514"))
         assertNotNull(ModelPricing.ratesFor("gpt-5"))
