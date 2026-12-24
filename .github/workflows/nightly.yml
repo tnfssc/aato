@@ -9,6 +9,7 @@ on:
       - "cloudflare.config.ts"
       - ".github/workflows/deploy-web.yml"
       - ".github/workflows/release.yml"
+      - "scripts/bump_version.py"
       - "README.md"
   workflow_dispatch:
 
