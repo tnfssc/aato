@@ -17,13 +17,17 @@ class AatoTileService : TileService() {
         val connected = AatoAccessibilityService.connected.value
         val live = AatoApp.instance.liveState.value
         val needsYou = AatoApp.instance.chats.chats.value.any { it.pendingAsk }
+        val prefs = AatoApp.instance.prefs
+        val onDemandReady = prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(this)
         qsTile?.apply {
-            state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            state = if (connected || onDemandReady) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             subtitle = when {
-                !connected -> "Setup"
                 live.running -> "Working…"
                 needsYou -> "Needs you"
-                else -> "Ready"
+                connected -> "Ready"
+                onDemandReady -> "On-demand"
+                prefs.bankingPausedByUser -> "Paused"
+                else -> "Setup"
             }
             updateTile()
         }

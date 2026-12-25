@@ -19,6 +19,8 @@ class AatoActionReceiver : BroadcastReceiver() {
         const val ACTION_STOP = "page.sharath.aato.ACTION_STOP"
         const val ACTION_CHOICE = "page.sharath.aato.ACTION_CHOICE"
         const val ACTION_INLINE_REPLY = "page.sharath.aato.ACTION_INLINE_REPLY"
+        const val ACTION_PAUSE_FOR_BANKING = "page.sharath.aato.ACTION_PAUSE_FOR_BANKING"
+        const val ACTION_RESUME_CONTROL = "page.sharath.aato.ACTION_RESUME_CONTROL"
         const val EXTRA_CHOICE_TEXT = "choice_text"
         const val EXTRA_CHAT_ID = "chat_id"
         const val KEY_INLINE_REPLY = "key_inline_reply"
@@ -28,6 +30,8 @@ class AatoActionReceiver : BroadcastReceiver() {
         val chatId = intent?.getStringExtra(EXTRA_CHAT_ID)?.takeIf { it.isNotBlank() }
         when (intent?.action) {
             ACTION_STOP -> AatoAgentService.stopActiveRun(context)
+            ACTION_PAUSE_FOR_BANKING -> AatoControlManager.pauseForBanking(context)
+            ACTION_RESUME_CONTROL -> AatoControlManager.resumeControl(context)
             ACTION_CHOICE -> {
                 val choice = intent.getStringExtra(EXTRA_CHOICE_TEXT)?.trim().orEmpty()
                 if (choice.isNotEmpty()) {

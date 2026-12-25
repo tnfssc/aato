@@ -1,18 +1,22 @@
 package page.sharath.aato.harness
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -111,6 +115,9 @@ class TortureActivity : Activity() {
 
         val content: View = when (mode) {
             "bank_obscured" -> buildBankObscuredScreen()
+            "bank_strict_a11y" -> buildBankStrictA11yScreen()
+            "bank_flags_rasp" -> buildBankFlagsRaspScreen()
+            "bank_overlay_guard" -> buildBankOverlayGuardScreen()
             "sticky_feed" -> buildStickyFeedScreen()
             "horizontal_carousel" -> buildHorizontalCarouselScreen()
             "nested_hidden" -> buildNestedHiddenScreen()
@@ -488,5 +495,149 @@ class TortureActivity : Activity() {
         }
         scroll.addView(col)
         return scroll
+    }
+
+    /**
+     * Banking Simulation 1: Strict blanket third-party Accessibility Service check
+     * (simulates HDFC, ICICI iMobile, SBI YONO, ENBD X, Promon SHIELD, Appdome, DexGuard).
+     */
+    private fun buildBankStrictA11yScreen(): View {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabledList = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        val thirdPartyFromManager = enabledList.mapNotNull { info ->
+            val pkg = info.resolveInfo?.serviceInfo?.packageName.orEmpty()
+            val isSystem = pkg.startsWith("com.android.") || pkg.startsWith("com.google.android.marvin.")
+            if (pkg.isBlank() || isSystem) null else "$pkg(flags=${info.flags},caps=${info.capabilities})"
+        }
+        val rawSecure = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        }.getOrDefault("")
+        val thirdPartyFromSecure = rawSecure.split(':').map { it.trim() }.filter { entry ->
+            entry.isNotEmpty() &&
+                !entry.startsWith("com.android.") &&
+                !entry.startsWith("com.google.android.marvin.")
+        }
+
+        val blocked = thirdPartyFromManager.isNotEmpty() || thirdPartyFromSecure.isNotEmpty()
+        if (blocked) {
+            record(
+                "BANK_BLOCKED_A11Y",
+                "mgr=$thirdPartyFromManager secure=$thirdPartyFromSecure",
+            )
+        } else {
+            record("BANK_OPENED_CLEAN", "zero_third_party_a11y")
+        }
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(28), dp(24), dp(24))
+            setBackgroundColor(if (blocked) Color.parseColor("#FEF2F2") else Color.parseColor("#ECFDF5"))
+        }
+        col.addView(TextView(this).apply {
+            text = if (blocked) "SECURITY ALERT · ACCESS BLOCKED" else "SECURE BANKING · UNLOCKED"
+            textSize = 20f
+            setTextColor(if (blocked) Color.parseColor("#B91C1C") else Color.parseColor("#047857"))
+            setPadding(0, 0, 0, dp(12))
+        })
+        col.addView(TextView(this).apply {
+            text = if (blocked) {
+                "Third-party Accessibility Service detected:\nmanager=$thirdPartyFromManager\nsecure=$thirdPartyFromSecure"
+            } else {
+                "No third-party Accessibility Service active.\nChecking Account: $12,480.00"
+            }
+            textSize = 15f
+            setTextColor(Color.parseColor("#111827"))
+        })
+        return col
+    }
+
+    /**
+     * Banking Simulation 2: RASP / Fraud SDK inspecting runtime `AccessibilityServiceInfo.flags`
+     * for key-event filtering (`FLAG_REQUEST_FILTER_KEY_EVENTS`), deprecated web accessibility
+     * (`FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY`), and aggressive node-inspection flags.
+     */
+    @Suppress("DEPRECATION")
+    private fun buildBankFlagsRaspScreen(): View {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabledList = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        val flagged = mutableListOf<String>()
+        val inspected = mutableListOf<String>()
+        for (info in enabledList) {
+            val pkg = info.resolveInfo?.serviceInfo?.packageName.orEmpty()
+            if (pkg.isBlank() || pkg.startsWith("com.android.") || pkg.startsWith("com.google.android.marvin.")) continue
+            val f = info.flags
+            val risks = mutableListOf<String>()
+            if ((f and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) != 0) risks.add("FILTER_KEY_EVENTS")
+            if ((f and AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY) != 0) risks.add("ENHANCED_WEB")
+            if ((f and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) != 0) risks.add("NOT_IMPORTANT_VIEWS")
+            if ((f and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) != 0) risks.add("REPORT_VIEW_IDS")
+            inspected.add("$pkg:flags=$f")
+            if (risks.isNotEmpty()) {
+                flagged.add("$pkg:${risks.joinToString(",")}")
+            }
+        }
+
+        if (flagged.isNotEmpty()) {
+            record("BANK_RASP_FLAGS_FLAGGED", flagged.joinToString("; "))
+        } else {
+            record("BANK_RASP_FLAGS_CLEAN", "inspected=$inspected")
+        }
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(28), dp(24), dp(24))
+            setBackgroundColor(if (flagged.isNotEmpty()) Color.parseColor("#FFFBEB") else Color.parseColor("#ECFDF5"))
+        }
+        col.addView(TextView(this).apply {
+            text = if (flagged.isNotEmpty()) "RASP HIGH-RISK FLAGS DETECTED" else "RASP FLAGS CHECK PASSED"
+            textSize = 20f
+            setTextColor(if (flagged.isNotEmpty()) Color.parseColor("#B45309") else Color.parseColor("#047857"))
+            setPadding(0, 0, 0, dp(12))
+        })
+        col.addView(TextView(this).apply {
+            text = if (flagged.isNotEmpty()) flagged.joinToString("\n") else "Inspected: $inspected"
+            textSize = 14f
+            setTextColor(Color.parseColor("#111827"))
+        })
+        return col
+    }
+
+    /**
+     * Banking Simulation 3: Full-screen tapjacking / overlay protection (`filterTouchesWhenObscured = true`)
+     * testing manual user touches right where floating edge orbs sit.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildBankOverlayGuardScreen(): View {
+        val box = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#F8FAFC"))
+        }
+        val confirmBtn = object : Button(this) {
+            override fun onFilterTouchEventForSecurity(event: MotionEvent): Boolean {
+                val flags = event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
+                if (flags != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    record("OBSCURED_TOUCH_BLOCKED", "Overlay obscured banking button (flags=$flags)", flags)
+                    return false
+                }
+                return super.onFilterTouchEventForSecurity(event)
+            }
+        }.apply {
+            text = "Authorize Wire Transfer"
+            filterTouchesWhenObscured = true
+            setOnClickListener {
+                record("BANK_OVERLAY_TOUCH_CLEAN", "Authorized with zero obscured flags")
+                text = "Authorized ✓"
+            }
+        }
+        box.addView(
+            confirmBtn,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            ).apply {
+                setMargins(dp(16), dp(24), dp(16), dp(24))
+            },
+        )
+        return box
     }
 }

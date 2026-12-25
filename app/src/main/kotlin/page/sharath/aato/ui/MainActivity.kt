@@ -291,6 +291,10 @@ class MainActivity : ComponentActivity() {
                                 closeAllDrawers()
                                 sheetStack = listOf("settings", "mcp")
                             }
+                            "banking" -> {
+                                closeAllDrawers()
+                                sheetStack = listOf("settings", "banking")
+                            }
                             else -> {
                                 closeAllDrawers()
                                 sheetStack = listOf(shortcutTarget)
@@ -906,6 +910,15 @@ class MainActivity : ComponentActivity() {
                                                 onDismiss = { sheetStack = emptyList() },
                                             )
 
+                                            "banking" -> BankingSafetySheet(
+                                                canGoBack = sheetStack.size > 1,
+                                                onBack = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack.dropLast(1)
+                                                },
+                                                onDismiss = { sheetStack = emptyList() },
+                                            )
+
                                             else -> SettingsSheet(
                                                 onDismiss = { sheetStack = emptyList() },
                                                 onOpenMemory = {
@@ -920,6 +933,10 @@ class MainActivity : ComponentActivity() {
                                                 onOpenMcp = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack + "mcp"
+                                                },
+                                                onOpenBanking = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack + "banking"
                                                 },
                                             )
                                         }

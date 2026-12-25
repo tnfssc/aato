@@ -355,6 +355,7 @@ class AatoAgentService : Service() {
         activeRunCount.set(0)
         notifManager.cancel(NOTIF_LIVE_ID)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        AatoControlManager.releaseAfterRunIfIdle(this)
         stopSelf(startId)
     }
 
@@ -396,6 +397,7 @@ class AatoAgentService : Service() {
         if (activeRunCount.get() <= 0) {
             notifManager.cancel(NOTIF_LIVE_ID)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            AatoControlManager.releaseAfterRunIfIdle(this)
             stopSelf()
         }
     }
@@ -508,6 +510,7 @@ class AatoAgentService : Service() {
                         latestArtifactPath = null,
                     )
                 }
+                AatoAccessibilityService.instance?.setAutomationProfileActive(true)
                 AatoAccessibilityService.instance?.overlay?.onRunStarted(chatId, "Thinking…")
 
                 // CRITICAL UX FIX: If the user resumed a paused ask() from inside Aato's MainActivity,
@@ -722,24 +725,31 @@ class AatoAgentService : Service() {
                 }
 
                 // Hand outcome cleanly to the Messenger-style Floating Bubble overlay
+                val onDemandActive = app.prefs.onDemandControlEnabled &&
+                    AatoControlManager.hasSecureSettingsPermission(this)
                 val overlay = AatoAccessibilityService.instance?.overlay
                 when (res.outcome) {
                     AgentSession.TurnResult.Outcome.ASK -> {
                         val ask = res.ask
-                        if (ask != null) {
+                        if (ask != null && !onDemandActive) {
                             overlay?.onRunAsk(chatId, ask)
                         } else {
                             overlay?.onRunStopped()
                         }
                     }
                     AgentSession.TurnResult.Outcome.DONE -> {
-                        overlay?.onRunDone(chatId, res.done?.title.orEmpty().ifBlank { "Done" }, res.done?.body.orEmpty())
+                        if (!onDemandActive) {
+                            overlay?.onRunDone(chatId, res.done?.title.orEmpty().ifBlank { "Done" }, res.done?.body.orEmpty())
+                        } else {
+                            overlay?.onRunStopped()
+                        }
                     }
                     else -> overlay?.onRunStopped()
                 }
             } finally {
                 activeWakeLock.compareAndSet(wakeLock, null)
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                AatoControlManager.releaseAfterRunIfIdle(this)
                 finishRunForegroundSlot()
             }
         }

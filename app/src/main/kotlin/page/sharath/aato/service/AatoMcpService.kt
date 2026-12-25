@@ -383,6 +383,7 @@ class AatoMcpService : Service() {
         runCatching { sandbox.close() }
         runCatching { lifecycleExec.shutdownNow() }
         if (activeInstance === this) activeInstance = null
+        AatoControlManager.releaseAfterRunIfIdle(this)
         super.onDestroy()
     }
 
@@ -444,6 +445,7 @@ class AatoMcpService : Service() {
                     activeTool = null,
                     error = null,
                 )
+                AatoAccessibilityService.instance?.setAutomationProfileActive(true)
                 updateForegroundNotification()
                 if (prefs.mcpTunnelEnabled) {
                     syncTunnelState(true)
@@ -576,6 +578,7 @@ class AatoMcpService : Service() {
         mainHandler.post {
             notifManager.cancel(NOTIF_MCP_ID)
             notifManager.cancel(NOTIF_MCP_ASK_ID)
+            AatoControlManager.releaseAfterRunIfIdle(this)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             if (stopStartId != null) stopSelf(stopStartId) else stopSelf()
         }
@@ -595,7 +598,7 @@ class AatoMcpService : Service() {
 
     private fun createMcpBackend(): McpBackend = object : McpBackend {
         override fun surfaceDriver(): SurfaceDriver? {
-            if (AatoAccessibilityService.instance == null) return null
+            if (AatoControlManager.ensureConnectedForRun(this@AatoMcpService) == null) return null
             return driver
         }
 

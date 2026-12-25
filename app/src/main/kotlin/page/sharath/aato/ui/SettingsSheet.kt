@@ -87,6 +87,7 @@ import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.service.AatoUpdater
@@ -141,6 +142,7 @@ fun SettingsSheet(
     onOpenMemory: () -> Unit,
     onOpenModelPicker: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
+    onOpenBanking: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -186,6 +188,11 @@ fun SettingsSheet(
     val smsEnabled = remember(prefsVersion) { app.prefs.smsEnabled }
     val notifsPrefEnabled = remember(prefsVersion) { app.prefs.notificationsEnabled }
     val updateChannel = remember(prefsVersion) { app.prefs.updateChannel }
+    val onDemandControl = remember(prefsVersion) { app.prefs.onDemandControlEnabled }
+    val hideOrbBanking = remember(prefsVersion) { app.prefs.hideOverlayInBankingApps }
+    val autoPauseBanking = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
+    val bankingPausedByUser = remember(prefsVersion) { app.prefs.bankingPausedByUser }
+    var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
 
     var updateState by remember { mutableStateOf<AatoUpdater.UiState>(AatoUpdater.UiState.Idle) }
 
@@ -215,6 +222,7 @@ fun SettingsSheet(
                     PackageManager.PERMISSION_GRANTED
                 smsGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) ==
                     PackageManager.PERMISSION_GRANTED
+                hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
                 val pending = updateState
                 if (pending is AatoUpdater.UiState.PermissionNeeded && AatoUpdater.canInstallPackages(ctx)) {
                     updateState = AatoUpdater.UiState.ReadyToInstall(pending.release, pending.apkFile)
@@ -288,10 +296,17 @@ fun SettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val onDemandReady = onDemandControl && hasSecureSettings
+                val controlStatus = when {
+                    a11yConnected -> "Active"
+                    onDemandReady -> "On-demand"
+                    bankingPausedByUser -> "Paused"
+                    else -> "Off"
+                }
                 ConnectorTile(
                     title = "Screen Control",
-                    status = if (a11yConnected) "Active" else "Off",
-                    active = a11yConnected,
+                    status = controlStatus,
+                    active = a11yConnected || onDemandReady,
                     onClick = {
                         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
@@ -872,6 +887,30 @@ fun SettingsSheet(
                         border = AatoColors.SurfaceBorder,
                     ),
             ) {
+                SystemActionRow(
+                    title = "Banking compatibility",
+                    subtitle = when {
+                        onDemandControl && hasSecureSettings -> "On-demand control · Banking safe while idle"
+                        !a11yConnected && bankingPausedByUser -> "Screen Control paused · Banking safe"
+                        autoPauseBanking -> "Auto-pause & hide orb for banking apps"
+                        hideOrbBanking -> "Auto-hide orb · tap to pause or enable on-demand"
+                        else -> "Pause control or configure banking app handling"
+                    },
+                    badge = when {
+                        (onDemandControl && hasSecureSettings) || !a11yConnected -> "Safe"
+                        autoPauseBanking -> "Auto"
+                        else -> null
+                    },
+                    onClick = onOpenBanking,
+                    modifier = Modifier.testTag("aato_settings_banking"),
+                    icon = {
+                        ShieldIcon(
+                            color = if ((onDemandControl && hasSecureSettings) || !a11yConnected) AatoColors.Emerald else AatoColors.SubInk,
+                            size = 16.dp,
+                        )
+                    },
+                )
+                AatoHairlineDivider(startInset = 50.dp)
                 SystemActionRow(
                     title = "Remote Control (MCP)",
                     subtitle = if (mcpState.running) {

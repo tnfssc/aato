@@ -9,4 +9,5 @@
     <string name="shortcut_new_chat_long">Start a fresh Aato thread</string>
     <string name="shortcut_routines_short">Routines</string>
     <string name="shortcut_routines_long">Manage proactive watchers and schedules</string>
+    <string name="tile_banking_safe_label">Banking Safe</string>
 </resources>

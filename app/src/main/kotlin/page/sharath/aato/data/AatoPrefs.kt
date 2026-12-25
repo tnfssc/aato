@@ -176,9 +176,52 @@ class AatoPrefs(context: Context) {
 
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean("onboarding_completed", false) ||
-            (getApiKey().isNotBlank() && AatoAccessibilityService.connected.value)
+            (getApiKey().isNotBlank() && (AatoAccessibilityService.connected.value || onDemandControlEnabled || bankingPausedByUser))
         set(v) {
             prefs.edit().putBoolean("onboarding_completed", v).apply()
+            bump()
+        }
+
+    // Banking & App Compatibility settings
+    var onDemandControlEnabled: Boolean
+        get() = prefs.getBoolean("banking_on_demand_control", false)
+        set(v) {
+            prefs.edit().putBoolean("banking_on_demand_control", v).apply()
+            bump()
+        }
+
+    var hideOverlayInBankingApps: Boolean
+        get() = prefs.getBoolean("banking_hide_overlay", true)
+        set(v) {
+            prefs.edit().putBoolean("banking_hide_overlay", v).apply()
+            bump()
+        }
+
+    var autoPauseForBankingApps: Boolean
+        get() = prefs.getBoolean("banking_auto_pause", false)
+        set(v) {
+            prefs.edit().putBoolean("banking_auto_pause", v).apply()
+            bump()
+        }
+
+    var bankingPausedByUser: Boolean
+        get() = prefs.getBoolean("banking_paused_by_user", false)
+        set(v) {
+            prefs.edit().putBoolean("banking_paused_by_user", v).apply()
+            bump()
+        }
+
+    var bankingExtraPackages: Set<String>
+        get() = prefs.getStringSet("banking_extra_packages", emptySet())?.toSet() ?: emptySet()
+        set(v) {
+            prefs.edit().putStringSet("banking_extra_packages", v.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()).apply()
+            bump()
+        }
+
+    var bankingExcludedPackages: Set<String>
+        get() = prefs.getStringSet("banking_excluded_packages", emptySet())?.toSet() ?: emptySet()
+        set(v) {
+            prefs.edit().putStringSet("banking_excluded_packages", v.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()).apply()
             bump()
         }
 

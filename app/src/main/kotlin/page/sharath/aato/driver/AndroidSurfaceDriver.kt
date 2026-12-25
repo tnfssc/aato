@@ -13,6 +13,7 @@ import android.provider.Settings
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.SurfaceDriver
 import page.sharath.aato.service.AatoAccessibilityService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
 import java.io.File
 import java.util.Locale
@@ -37,8 +38,14 @@ class AndroidSurfaceDriver(
     var cancelled: Boolean = false
 
     private fun requireA11y(): AatoAccessibilityService =
-        AatoAccessibilityService.instance
-            ?: throw IllegalStateException("Aato Control (Accessibility Service) is not enabled. Enable it in Settings.")
+        AatoControlManager.ensureConnectedForRun(context)
+            ?: throw IllegalStateException(
+                if (app.prefs.bankingPausedByUser) {
+                    "Aato Control is paused for banking. Resume it from the notification, Quick Settings, or Settings."
+                } else {
+                    "Aato Control (Accessibility Service) is not enabled. Enable it in Settings."
+                },
+            )
 
     override fun getState(): SurfaceDriver.SurfaceState =
         AatoAccessibilityService.instance?.getCurrentState()

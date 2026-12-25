@@ -1,6 +1,7 @@
 package page.sharath.aato.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipDescription
@@ -72,6 +73,10 @@ class AatoAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastScreenshotAtMs: Long = 0L
 
+    @Volatile
+    var automationProfileActive: Boolean = false
+        private set
+
     lateinit var overlay: AatoOverlayController
         private set
 
@@ -82,7 +87,43 @@ class AatoAccessibilityService : AccessibilityService() {
         }
         instance = this
         _connected.value = true
+        val activeNow = AatoApp.instance.liveState.value.running || AatoMcpService.state.value.running
+        setAutomationProfileActive(activeNow)
+        AatoControlManager.onServiceConnected(this)
         overlay.setInOwnApp(page.sharath.aato.ui.MainActivity.isForeground)
+        val curPkg = getCurrentState().packageName
+        if (curPkg.isNotBlank() && curPkg != packageName) {
+            val isBank = AatoControlManager.isProtectedBankingApp(this, curPkg, resolveAppLabel(curPkg))
+            overlay.setInProtectedApp(isBank && AatoApp.instance.prefs.hideOverlayInBankingApps)
+        }
+    }
+
+    /**
+     * Dynamically toggles runtime `AccessibilityServiceInfo.flags` so high-risk flags like
+     * `FLAG_REQUEST_FILTER_KEY_EVENTS` (Volume-Down kill switch), `FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`,
+     * and `FLAG_REPORT_VIEW_IDS` are ONLY active while an agent run or MCP server is actually running.
+     */
+    fun setAutomationProfileActive(active: Boolean) {
+        automationProfileActive = active
+        val info = serviceInfo ?: return
+        val desiredFlags = if (active) {
+            AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        } else {
+            val base = AccessibilityServiceInfo.DEFAULT
+            if (AatoApp.instance.prefs.floatingBubbleEnabled) {
+                base or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            } else {
+                base
+            }
+        }
+        if (info.flags != desiredFlags) {
+            info.flags = desiredFlags
+            runCatching { serviceInfo = info }
+        }
     }
 
     private fun isRealAppPackage(pkg: String): Boolean =
@@ -102,9 +143,21 @@ class AatoAccessibilityService : AccessibilityService() {
                 if (isRealAppPackage(pkg) && !isImeWin && pkg != packageName) {
                     lastForegroundPackage = pkg
                     lastForegroundClass = event.className?.toString().orEmpty()
+                    val label = resolveAppLabel(pkg)
+                    val isBank = AatoControlManager.isProtectedBankingApp(this, pkg, label)
+                    if (::overlay.isInitialized) {
+                        overlay.setInProtectedApp(isBank && AatoApp.instance.prefs.hideOverlayInBankingApps)
+                    }
+                    val idle = !AatoApp.instance.liveState.value.running && !AatoMcpService.state.value.running
+                    if (isBank && idle && AatoApp.instance.prefs.autoPauseForBankingApps) {
+                        AatoControlManager.pauseForBanking(this, reasonAppLabel = label)
+                    }
                 } else if (pkg == packageName && page.sharath.aato.ui.MainActivity.isForeground) {
                     lastForegroundPackage = pkg
                     lastForegroundClass = event.className?.toString().orEmpty()
+                    if (::overlay.isInitialized) {
+                        overlay.setInProtectedApp(false)
+                    }
                 }
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
@@ -147,6 +200,7 @@ class AatoAccessibilityService : AccessibilityService() {
         runCatching { executor.shutdownNow() }
         if (instance === this) instance = null
         _connected.value = false
+        AatoControlManager.onServiceDisconnected(this)
         super.onDestroy()
     }
 
@@ -233,6 +287,10 @@ class AatoAccessibilityService : AccessibilityService() {
 
     private fun captureSnapshotInternal(policy: PolicyGuard, includeAll: Boolean): SurfaceDriver.Snapshot {
         val t0 = System.nanoTime()
+        if (!automationProfileActive) {
+            setAutomationProfileActive(true)
+            runCatching { Thread.sleep(50L) }
+        }
         val state = getCurrentState()
         if (state.packageName == packageName && !includeAll) {
             return SurfaceDriver.Snapshot(

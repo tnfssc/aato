@@ -758,6 +758,26 @@ fun PaletteIcon(color: Color = AatoColors.SubInk, size: Dp = 18.dp, modifier: Mo
 }
 
 @Composable
+fun ShieldIcon(color: Color = AatoColors.SubInk, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    AatoGlyph(color, size, modifier) {
+        path {
+            m(12f, 3.2f)
+            l(19f, 6.1f)
+            l(19f, 11.4f)
+            c(19f, 16.0f, 15.9f, 19.3f, 12f, 20.8f)
+            c(8.1f, 19.3f, 5f, 16.0f, 5f, 11.4f)
+            l(5f, 6.1f)
+            close()
+        }
+        path {
+            m(9.2f, 12.1f)
+            l(11.1f, 14.0f)
+            l(15.0f, 9.8f)
+        }
+    }
+}
+
+@Composable
 fun BrainIcon(color: Color = AatoColors.SubInk, size: Dp = 18.dp, modifier: Modifier = Modifier) {
     AatoGlyph(color, size, modifier) {
         // Spacious architectural two-hemisphere brain with clean breathing room at 18dp

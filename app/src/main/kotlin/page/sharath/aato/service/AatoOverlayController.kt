@@ -191,6 +191,8 @@ class AatoOverlayController(
     private var isActiveSession = false
     @Volatile
     private var inOwnApp: Boolean? = null
+    @Volatile
+    private var inProtectedApp: Boolean = false
 
     private var activeRunChatId: String = ""
     private var lastStatus = "Working…"
@@ -258,6 +260,41 @@ class AatoOverlayController(
         }
     }
 
+    /**
+     * Suppresses idle `TYPE_ACCESSIBILITY_OVERLAY` windows (floating orb, dismiss zone, completion
+     * toast, drawer) while a protected banking/payment app is in the foreground so users never hit
+     * `FLAG_WINDOW_IS_OBSCURED` / tapjacking blocks when opening their bank manually.
+     */
+    fun setInProtectedApp(protectedNow: Boolean) {
+        if (inProtectedApp == protectedNow) return
+        inProtectedApp = protectedNow
+        Log.d("AatoOverlay", "setInProtectedApp=$protectedNow")
+        ui.post {
+            if (protectedNow) {
+                telemetryOverlay.cancelImmediate()
+                if (!isActiveSession) {
+                    detachOrb(immediate = true)
+                    detachDismissZone(immediate = true)
+                    collapseDrawer(immediate = true)
+                    dismissCompletionBanner(immediate = true)
+                }
+            } else {
+                if (!isSuspended && inOwnApp != true && !isActiveSession) {
+                    ensureIdleOrbIfAllowed()
+                }
+            }
+        }
+    }
+
+    fun isAnyOverlayAttached(): Boolean =
+        orbView?.isAttachedToWindow == true ||
+            dockView?.isAttachedToWindow == true ||
+            askView?.isAttachedToWindow == true ||
+            askMinPill?.isAttachedToWindow == true ||
+            drawerRoot?.isAttachedToWindow == true ||
+            toastView?.isAttachedToWindow == true ||
+            dismissZoneView?.isAttachedToWindow == true
+
     fun setBubblePreferenceEnabled(enabled: Boolean) {
         orbDismissedTemporarily = false
         ui.post {
@@ -268,6 +305,9 @@ class AatoOverlayController(
             } else {
                 ensureIdleOrbIfAllowed()
             }
+        }
+        AatoAccessibilityService.instance?.let { svc ->
+            if (!svc.automationProfileActive) svc.setAutomationProfileActive(false)
         }
     }
 
@@ -807,14 +847,14 @@ class AatoOverlayController(
     }
 
     private fun ensureIdleOrbIfAllowed() {
-        if (isSuspended || inOwnApp == true || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (isSuspended || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         if (!AatoApp.instance.prefs.floatingBubbleEnabled) return
         if (orbView == null) attachOrb() else refreshOrbVisual()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
-        if (orbView != null || isSuspended || inOwnApp == true || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (orbView != null || isSuspended || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         val size = px(52)
         val hasPendingAsk = activeAskPayload != null || AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         orbTucked = false
@@ -3269,7 +3309,7 @@ class AatoOverlayController(
     @SuppressLint("ClickableViewAccessibility")
     private fun showCompletionBanner(chatId: String, title: String, body: String) {
         dismissCompletionBanner(immediate = true)
-        if (inOwnApp == true || isSuspended) return
+        if (inOwnApp == true || inProtectedApp || isSuspended) return
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
