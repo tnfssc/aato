@@ -679,6 +679,68 @@ class AgentSessionTest {
         }
     }
 
+    @Test
+    fun steerInterruptsInFlightLlmCallAndPivotsImmediately() {
+        val dir = Files.createTempDirectory("aato-skydive-steer-test")
+        try {
+            val driver = FakeDriver()
+            val memory = MemoryStore(dir)
+            val sandbox = object : SandboxExecutor {
+                override fun exec(command: String) = SandboxExecutor.ExecResult("ok\n")
+            }
+
+            val firstCallStarted = java.util.concurrent.CountDownLatch(1)
+            val firstCallCancelled = java.util.concurrent.CountDownLatch(1)
+            var callCount = 0
+            var sawSteerInSecondCall = false
+
+            val llm = object : LlmBackend {
+                override fun chat(config: ProviderClient.RequestConfig, messages: JSONArray, tools: JSONArray): ProviderClient.ChatResponse {
+                    callCount++
+                    if (callCount == 1) {
+                        firstCallStarted.countDown()
+                        val gotCancel = firstCallCancelled.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                        assertTrue("steer() must invoke llm.cancelActive() while in-flight", gotCancel)
+                        throw IOException("Canceled")
+                    }
+                    sawSteerInSecondCall = messages.toString().contains("Actually open Spotify instead")
+                    return toolResp(
+                        "done_pivot",
+                        "done",
+                        JSONObject().put("title", "Pivoted").put("body", "Opened Spotify"),
+                    )
+                }
+
+                override fun cancelActive() {
+                    firstCallCancelled.countDown()
+                }
+            }
+
+            val session = AgentSession(
+                driver = driver,
+                memory = memory,
+                sandbox = sandbox,
+                llm = llm,
+                configProvider = { ProviderClient.RequestConfig("opencode-go", "k", "deepseek-v4.1-flash", "s") },
+            )
+
+            val steerThread = Thread {
+                assertTrue(firstCallStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                session.steer("Actually open Spotify instead")
+            }
+            steerThread.start()
+
+            val res = session.runTurn("Open YouTube")
+            steerThread.join(2_000)
+
+            assertEquals(AgentSession.TurnResult.Outcome.DONE, res.outcome)
+            assertEquals("Opened Spotify", res.done?.body)
+            assertTrue("Second LLM call must include the spoken steering redirect", sawSteerInSecondCall)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     private fun toolResp(id: String, name: String, args: JSONObject): ProviderClient.ChatResponse {
         val tc = ProviderClient.ToolCall(id, name, args.toString())
         val raw = JSONObject()

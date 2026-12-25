@@ -100,10 +100,15 @@ class AatoAssistSession(context: Context) : VoiceInteractionSession(context) {
         } ?: false
 
         if (a11y != null && !inBank) {
-            // Release assistant session window first so the floating overlay drawer cleanly owns IME focus
+            // Release assistant session window first so the Skydive Bar or overlay cleanly takes focus
             hide()
+            val launchSkydiveVoice = AatoApp.instance.prefs.powerButtonSkydiveVoice
             ui.postDelayed({
-                a11y.overlay.openFloatingChatDrawer(targetChat, focusInput = true)
+                if (launchSkydiveVoice) {
+                    a11y.overlay.openSkydiveBar(startVoice = true, focusInlineType = false)
+                } else {
+                    a11y.overlay.openFloatingChatDrawer(targetChat, focusInput = true)
+                }
             }, 60L)
             return
         }

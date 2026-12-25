@@ -84,9 +84,9 @@ private val ASR_ENGINES = listOf(
 )
 
 private val SILENCE_PRESETS = listOf(
-    "450" to "Fast",
-    "650" to "Balanced",
-    "1050" to "Relaxed",
+    "350" to "Fast",
+    "480" to "Balanced",
+    "850" to "Relaxed",
 )
 
 private val LANGUAGE_OPTIONS = listOf(
@@ -147,6 +147,7 @@ fun VoiceAsrSheet(
     val silenceMs = remember(prefsVersion) { app.prefs.asrSilenceMs }
     val language = remember(prefsVersion) { app.prefs.asrLanguage }
     val autoSendComposer = remember(prefsVersion) { app.prefs.asrAutoSendInComposer }
+    val powerSkydiveVoice = remember(prefsVersion) { app.prefs.powerButtonSkydiveVoice }
     val hasSharedOpenAiKey = remember(prefsVersion) { app.prefs.getApiKey(ProviderClient.PROVIDER_OPENAI).isNotBlank() }
     val hasDedicatedKey = remember(engine, prefsVersion) { app.prefs.hasDedicatedAsrKey(engine) }
 
@@ -866,14 +867,14 @@ fun VoiceAsrSheet(
                         color = AatoColors.SubInk,
                     )
                     val selectedSilenceKey = when {
-                        silenceMs <= 520 -> "450"
-                        silenceMs >= 900 -> "1050"
-                        else -> "650"
+                        silenceMs <= 400 -> "350"
+                        silenceMs >= 700 -> "850"
+                        else -> "480"
                     }
                     AatoSegmentedControl(
                         options = SILENCE_PRESETS,
                         selectedId = selectedSilenceKey,
-                        onSelect = { key -> app.prefs.asrSilenceMs = key.toIntOrNull() ?: 650 },
+                        onSelect = { key -> app.prefs.asrSilenceMs = key.toIntOrNull() ?: 480 },
                     )
                 }
 
@@ -949,8 +950,38 @@ fun VoiceAsrSheet(
 
                 AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
 
+                // Power-button Skydive voice toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aatoPress(pressedScale = 0.98f, haptic = true) {
+                            app.prefs.powerButtonSkydiveVoice = !powerSkydiveVoice
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Power button opens Live Voice",
+                            style = AatoTypography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = AatoColors.Ink,
+                        )
+                        Text(
+                            text = "Hold Power to summon the floating live voice bar instead of chat",
+                            style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = AatoColors.SubInk,
+                        )
+                    }
+                    AatoToggle(
+                        checked = powerSkydiveVoice,
+                        onToggle = { app.prefs.powerButtonSkydiveVoice = !powerSkydiveVoice },
+                    )
+                }
+
+                AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
+
                 Text(
-                    text = "Long-press the Floating Orb or tap the Mic on the Live Run pill to talk hands-free while Aato controls your screen. Say \"Stop Aato\" anytime to halt.",
+                    text = "Tap the Floating Orb or hold Power to summon the Live Voice bar. Tap the animated bars to mute, tap the keyboard icon to type inline, or long-press the Orb for full chat. Say \"Stop Aato\" anytime to halt.",
                     style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
                     color = AatoColors.SubInk,
                 )

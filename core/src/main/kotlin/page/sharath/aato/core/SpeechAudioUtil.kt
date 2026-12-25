@@ -116,25 +116,26 @@ object SpeechAudioUtil {
         return sqrt(sumSq / safeCount.toDouble()).toFloat()
     }
 
-    /** Maps PCM16 RMS smoothly to `[0f, 1f]` for live voice orb / waveform feedback. */
+    /** Maps PCM16 RMS smoothly to `[0f, 1f]` for live Skydive waveform visualization (calibrated for phone mics). */
     fun computeNormalizedRms(samples: ShortArray, count: Int = samples.size): Float {
         val rms = computeRms(samples, count)
-        return ((rms - 120f) / 6500f).coerceIn(0f, 1f)
+        return ((rms - 40f) / 2600f).coerceIn(0f, 1f)
     }
 }
 
 /**
- * Adaptive energy-based Voice Activity Detector with pre-roll ring buffer so the first syllable
- * is never clipped and background ambient noise adapts smoothly without triggering false sends.
+ * Adaptive energy-based Voice Activity Detector calibrated for Android phone microphones
+ * with pre-roll ring buffer (zero clipped first syllables) and live partial snapshot extraction
+ * so progressive captions can stream while the user is still speaking.
  */
 class EnergyVad(
     private val sampleRate: Int = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
-    preRollMs: Int = 320,
-    private val onsetMs: Int = 80,
-    private val silenceHangoverMs: Int = 650,
-    private val minSpeechMs: Int = 240,
+    preRollMs: Int = 300,
+    private val onsetMs: Int = 60,
+    private val silenceHangoverMs: Int = 480,
+    private val minSpeechMs: Int = 200,
     private val maxUtteranceMs: Int = 28_000,
-    initialNoiseFloorRms: Float = 240f,
+    initialNoiseFloorRms: Float = 65f,
 ) {
     data class FrameResult(
         val isSpeechFrame: Boolean,
@@ -143,6 +144,7 @@ class EnergyVad(
         val startedSpeech: Boolean = false,
         val completedUtterancePcm: ByteArray? = null,
         val completedDurationMs: Int = 0,
+        val activeSpeechMs: Int = 0,
     )
 
     private val preRollMaxBytes = ((sampleRate.toLong() * preRollMs) / 1000L).toInt() * 2
@@ -152,7 +154,7 @@ class EnergyVad(
     private val onsetBuffer = ByteArrayOutputStream()
     private val utteranceBuffer = ByteArrayOutputStream()
 
-    private var noiseFloorRms = initialNoiseFloorRms.coerceIn(80f, 2200f)
+    private var noiseFloorRms = initialNoiseFloorRms.coerceIn(30f, 1600f)
     private var onsetAccumMs = 0
     private var inSpeech = false
     private var speechDurationMs = 0
@@ -171,19 +173,25 @@ class EnergyVad(
         totalUtteranceMs = 0
     }
 
+    /** Returns a snapshot of the currently buffered in-flight utterance for progressive live captions. */
+    fun snapshotActiveUtterance(): ByteArray? {
+        if (!inSpeech || speechDurationMs < minSpeechMs || utteranceBuffer.size() == 0) return null
+        return utteranceBuffer.toByteArray()
+    }
+
     /** Processes one PCM16 audio chunk and returns speech state + completed utterance when silence settles. */
     fun process(samples: ShortArray, count: Int = samples.size): FrameResult {
         val safeCount = count.coerceIn(0, samples.size)
         if (safeCount == 0) {
-            return FrameResult(isSpeechFrame = false, inUtterance = inSpeech, rmsNormalized = 0f)
+            return FrameResult(isSpeechFrame = false, inUtterance = inSpeech, rmsNormalized = 0f, activeSpeechMs = speechDurationMs)
         }
         val frameMs = ((safeCount * 1000L) / sampleRate).toInt().coerceAtLeast(1)
         val rms = SpeechAudioUtil.computeRms(samples, safeCount)
-        val normRms = ((rms - 120f) / 6500f).coerceIn(0f, 1f)
+        val normRms = ((rms - 40f) / 2600f).coerceIn(0f, 1f)
         val pcmBytes = SpeechAudioUtil.shortArrayToPcm16Le(samples, safeCount)
 
-        val enterThreshold = maxOf(noiseFloorRms * 2.5f, noiseFloorRms + 220f, 360f)
-        val holdThreshold = maxOf(noiseFloorRms * 1.85f, noiseFloorRms + 140f, 260f)
+        val enterThreshold = maxOf(noiseFloorRms * 2.1f, noiseFloorRms + 75f, 105f)
+        val holdThreshold = maxOf(noiseFloorRms * 1.55f, noiseFloorRms + 45f, 70f)
         val isSpeechFrame = if (inSpeech) rms >= holdThreshold else rms >= enterThreshold
 
         if (!inSpeech) {
@@ -209,6 +217,7 @@ class EnergyVad(
                         inUtterance = true,
                         rmsNormalized = normRms,
                         startedSpeech = true,
+                        activeSpeechMs = speechDurationMs,
                     )
                 }
                 return FrameResult(isSpeechFrame = true, inUtterance = false, rmsNormalized = normRms)
@@ -220,8 +229,8 @@ class EnergyVad(
                     onsetAccumMs = 0
                 }
                 appendPreRoll(pcmBytes)
-                val clampedRms = rms.coerceIn(60f, 2200f)
-                noiseFloorRms = (noiseFloorRms * 0.94f + clampedRms * 0.06f).coerceIn(80f, 2200f)
+                val clampedRms = rms.coerceIn(25f, 1600f)
+                noiseFloorRms = (noiseFloorRms * 0.94f + clampedRms * 0.06f).coerceIn(30f, 1600f)
                 return FrameResult(isSpeechFrame = false, inUtterance = false, rmsNormalized = normRms)
             }
         }
@@ -259,7 +268,12 @@ class EnergyVad(
             )
         }
 
-        return FrameResult(isSpeechFrame = isSpeechFrame, inUtterance = true, rmsNormalized = normRms)
+        return FrameResult(
+            isSpeechFrame = isSpeechFrame,
+            inUtterance = true,
+            rmsNormalized = normRms,
+            activeSpeechMs = speechDurationMs,
+        )
     }
 
     /** Flushes any in-progress utterance (e.g. when the user taps Stop before silence hangover finishes). */

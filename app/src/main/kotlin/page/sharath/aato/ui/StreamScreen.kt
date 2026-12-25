@@ -244,7 +244,8 @@ fun StreamScreen(
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // Voice dictation wired to AatoVoiceController
+    // Continuous live voice wired to AatoVoiceController — never kills the mic after 1 sentence,
+    // and seamlessly hands off to the floating Skydive Bar the moment Aato acts on another app!
     var voiceListening by remember { mutableStateOf(false) }
     var voiceRms by remember { mutableFloatStateOf(0f) }
     var voicePrefix by remember { mutableStateOf("") }
@@ -254,14 +255,27 @@ fun StreamScreen(
     val voiceController = remember(ctx) {
         AatoVoiceController(
             context = ctx,
+            mode = AatoVoiceController.Mode.CONTINUOUS_LIVE,
             onPartial = { partial ->
                 input = if (voicePrefix.isBlank()) partial else "$voicePrefix $partial"
             },
             onFinal = { finalText ->
-                val combined = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
+                val clean = finalText.trim()
+                if (clean.isEmpty()) return@AatoVoiceController
+                if (page.sharath.aato.core.UtteranceFilter.isQuickStopCommand(clean)) {
+                    AatoHaptics.reject(view)
+                    onStopRun()
+                    input = ""
+                    voicePrefix = ""
+                    return@AatoVoiceController
+                }
+                val combined = if (voicePrefix.isBlank()) clean else "$voicePrefix $clean"
                 AatoHaptics.confirm(view)
                 if (app.prefs.asrAutoSendInComposer && voicePrefix.isBlank() && combined.isNotBlank()) {
                     input = ""
+                    voicePrefix = ""
+                    // Arm seamless Skydive mic handoff so when Aato switches apps, the mic stays LIVE!
+                    AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
                     onSendPrompt(combined, false, attachedImage?.base64)
                     attachedImage = null
                 } else {
@@ -278,8 +292,20 @@ fun StreamScreen(
         )
     }
 
-    DisposableEffect(voiceController) {
-        onDispose { voiceController.destroy() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, voiceController) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && voiceController.isListening) {
+                // Release in-app AudioRecord cleanly so floating Skydive Bar can pick up the mic seamlessly
+                AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
+                voiceController.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            voiceController.destroy()
+        }
     }
 
     LaunchedEffect(voiceError) {
@@ -293,22 +319,60 @@ fun StreamScreen(
         voiceError = null
         voicePrefix = input.trim()
         AatoHaptics.tick(view)
-        voiceController.start()
+        if (voiceController.start()) {
+            AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
+        }
+    }
+
+    // Launch hands-free Skydive Voice Bar over other apps in 1 tap from inside Aato
+    var pendingSkydiveLaunch by remember { mutableStateOf(false) }
+
+    fun launchSkydiveLiveOverApps() {
+        val svc = AatoAccessibilityService.instance
+        if (svc == null) {
+            AatoControlManager.openAccessibilitySettingsForAato(ctx)
+            return
+        }
+        if (voiceListening) voiceController.stop()
+        AatoHaptics.confirm(view)
+        (ctx as? android.app.Activity)?.moveTaskToBack(true)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            AatoAccessibilityService.instance?.overlay?.openSkydiveBar(
+                startVoice = true,
+                focusInlineType = false,
+            )
+        }, 180L)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val wantSkydive = pendingSkydiveLaunch
+        pendingSkydiveLaunch = false
         if (granted) {
-            startVoiceDictation()
+            if (wantSkydive) launchSkydiveLiveOverApps() else startVoiceDictation()
         } else {
             voiceError = "Microphone permission needed"
+        }
+    }
+
+    fun onLaunchSkydiveTap() {
+        val granted = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchSkydiveLiveOverApps()
+        } else {
+            pendingSkydiveLaunch = true
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
     fun onMicTap() {
         if (voiceListening) {
             AatoHaptics.tick(view)
+            AatoAccessibilityService.instance?.overlay?.disarmLiveVoiceHandoff()
             voiceController.stop()
         } else {
             val granted = ContextCompat.checkSelfPermission(
@@ -578,11 +642,23 @@ fun StreamScreen(
                     }
                 }
 
-                // Right: Brain / New Chat / Settings (crisp 36dp circles with 6dp gaps)
+                // Right: Skydive Live Voice / Brain / New Chat / Settings (crisp 36dp circles with 6dp gaps)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (a11yReady) {
+                        AatoCircleIconButton(
+                            onClick = ::onLaunchSkydiveTap,
+                            size = 36.dp,
+                            background = AatoColors.EmeraldTint,
+                            border = AatoColors.EmeraldStroke,
+                            contentDescription = "Start Live Voice over apps",
+                            modifier = Modifier.testTag("aato_btn_skydive_live"),
+                        ) {
+                            WaveformIcon(color = AatoColors.Emerald, size = 16.dp)
+                        }
+                    }
                     AatoCircleIconButton(
                         onClick = { onOpenMemory("brain") },
                         size = 36.dp,

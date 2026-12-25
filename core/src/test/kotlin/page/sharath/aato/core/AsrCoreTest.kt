@@ -104,6 +104,30 @@ class AsrCoreTest {
     }
 
     @Test
+    fun energyVadDetectsNormalConversationalSpeechAndExposesActiveSnapshot() {
+        val vad = EnergyVad(sampleRate = 16_000, silenceHangoverMs = 480)
+        // Conversational smartphone mic speech (~280 RMS) over quiet room (~25 RMS)
+        val quiet = ShortArray(320) { 25 }
+        val conversational = ShortArray(320) { i -> (sin(2.0 * PI * i / 16.0) * 380).toInt().toShort() }
+
+        repeat(8) { vad.process(quiet) }
+        assertNull(vad.snapshotActiveUtterance())
+
+        var started = false
+        var lastActiveSpeechMs = 0
+        repeat(20) {
+            val res = vad.process(conversational)
+            if (res.startedSpeech) started = true
+            lastActiveSpeechMs = res.activeSpeechMs
+        }
+        assertTrue("Conversational speech (~270 RMS) must trigger calibrated EnergyVad", started)
+        assertTrue("Active speech duration should advance", lastActiveSpeechMs >= 300)
+        val snapshot = vad.snapshotActiveUtterance()
+        assertNotNull("Expected live interim snapshot while speaking", snapshot)
+        assertTrue("Snapshot should contain captured audio", requireNotNull(snapshot).size > 8_000)
+    }
+
+    @Test
     fun utteranceFilterDropsHallucinationsButPreservesShortCommands() {
         assertEquals("", UtteranceFilter.clean("Thank you."))
         assertEquals("", UtteranceFilter.clean("  [BLANK_AUDIO]  "))

@@ -481,16 +481,23 @@ class AatoPrefs(context: Context) {
         }
 
     var asrSilenceMs: Int
-        get() = prefs.getInt("asr_silence_ms", 650).coerceIn(300, 1800)
+        get() = prefs.getInt("asr_silence_ms", 480).coerceIn(280, 1800)
         set(v) {
-            prefs.edit().putInt("asr_silence_ms", v.coerceIn(300, 1800)).apply()
+            prefs.edit().putInt("asr_silence_ms", v.coerceIn(280, 1800)).apply()
             bump()
         }
 
     var asrAutoSendInComposer: Boolean
-        get() = prefs.getBoolean("asr_auto_send_composer", false)
+        get() = prefs.getBoolean("asr_auto_send_composer", true)
         set(v) {
             prefs.edit().putBoolean("asr_auto_send_composer", v).apply()
+            bump()
+        }
+
+    var powerButtonSkydiveVoice: Boolean
+        get() = prefs.getBoolean("power_button_skydive_voice", true)
+        set(v) {
+            prefs.edit().putBoolean("power_button_skydive_voice", v).apply()
             bump()
         }
 

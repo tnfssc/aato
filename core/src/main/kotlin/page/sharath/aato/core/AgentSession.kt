@@ -187,6 +187,8 @@ You can inspect and control apps on screen, query local data (Notification Ledge
     private val messages = JSONArray()
     private val steeringQueue = ConcurrentLinkedQueue<String>()
     private val cancelled = AtomicBoolean(false)
+    private val inLlmCall = AtomicBoolean(false)
+    private val steerInterrupt = AtomicBoolean(false)
     private var initialized = false
 
     @Volatile
@@ -201,11 +203,19 @@ You can inspect and control apps on screen, query local data (Notification Ledge
         loadHistory()
     }
 
-    /** Pi-style mid-run steering: queues an instruction injected cleanly before the next LLM step. */
+    /**
+     * Skydive / Pi-style mid-run steering: queues an instruction AND if the agent is currently
+     * waiting on an in-flight LLM call, cancels that stale request immediately so the agent
+     * pivots onto the user's spoken course-correction within milliseconds.
+     */
     fun steer(message: String) {
         val trimmed = message.trim()
         if (trimmed.isNotEmpty()) {
             steeringQueue.add(trimmed)
+            if (inLlmCall.get() && !cancelled.get()) {
+                steerInterrupt.set(true)
+                llm.cancelActive()
+            }
         }
     }
 
@@ -220,6 +230,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
 
     fun reset() {
         cancelled.set(false)
+        steerInterrupt.set(false)
         steeringQueue.clear()
         lastNonSelfPackage = ""
         currentPlan = null
@@ -305,6 +316,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
         ownPackageName: String = "",
     ): TurnResult {
         cancelled.set(false)
+        steerInterrupt.set(false)
         steeringQueue.clear()
 
         // Keep messages[0] completely static across turns so provider prompt caching stays warm.
@@ -405,6 +417,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
             }
 
             val resp = try {
+                inLlmCall.set(true)
                 callLlmWithContextRetry(cfg, tools, listener)
             } catch (t: Throwable) {
                 if (cancelled.get()) {
@@ -412,11 +425,22 @@ You can inspect and control apps on screen, query local data (Notification Ledge
                     listener.onStopped()
                     return TurnResult(TurnResult.Outcome.STOPPED, steps = steps, totalTokens = totalTokens, estCostUsd = estCost)
                 }
+                if (steerInterrupt.getAndSet(false) && steeringQueue.isNotEmpty()) {
+                    // User spoke a live correction mid-generation — immediately pivot on next loop iteration!
+                    step--
+                    continue
+                }
                 val errMsg = t.message ?: t.javaClass.simpleName
                 saveHistory()
                 listener.onError(errMsg)
                 return TurnResult(TurnResult.Outcome.ERROR, error = errMsg, steps = steps, totalTokens = totalTokens, estCostUsd = estCost)
+            } finally {
+                inLlmCall.set(false)
             }
+
+            // Clear any late steer-interrupt flag if the HTTP response had already finished arriving;
+            // the queued steering will be drained immediately after this tool call (skipping any remaining batch items).
+            steerInterrupt.set(false)
 
             totalTokens += resp.usage.totalTokens
             estCost += resp.usage.estCostUsd
@@ -430,11 +454,19 @@ You can inspect and control apps on screen, query local data (Notification Ledge
                 return TurnResult(TurnResult.Outcome.DONE, done = payload, steps = steps, totalTokens = totalTokens, estCostUsd = estCost, durationMs = System.currentTimeMillis() - turnStart)
             }
 
-            for (tc in resp.toolCalls) {
+            for (tcIdx in resp.toolCalls.indices) {
+                val tc = resp.toolCalls[tcIdx]
                 if (cancelled.get()) {
                     saveHistory()
                     listener.onStopped()
                     return TurnResult(TurnResult.Outcome.STOPPED, steps = steps, totalTokens = totalTokens, estCostUsd = estCost)
+                }
+                if (tcIdx > 0 && steeringQueue.isNotEmpty()) {
+                    // Mid-batch voice interruption: acknowledge remaining tool calls cleanly and pivot immediately
+                    for (remIdx in tcIdx until resp.toolCalls.size) {
+                        messages.put(toolMsg(resp.toolCalls[remIdx].id, "Skipped: user gave immediate voice steering."))
+                    }
+                    break
                 }
 
                 val parsedArgs = parseToolArgsStrict(tc.argumentsJson)

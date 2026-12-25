@@ -340,11 +340,21 @@ class AatoAgentService : Service() {
                     return START_NOT_STICKY
                 }
 
-                startForeground(
-                    NOTIF_LIVE_ID,
-                    buildLiveNotification(chatId, "Thinking…", 0, null),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
+                val notif = buildLiveNotification(chatId, "Thinking…", 0, null)
+                val hasMicPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                val wantFgsType = if (hasMicPerm) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                }
+                try {
+                    startForeground(NOTIF_LIVE_ID, notif, wantFgsType)
+                } catch (_: RuntimeException) {
+                    startForeground(NOTIF_LIVE_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }
                 runPromptAsync(chatId, prompt, imgB64, imgMime, approveNext, resumingBg, alreadyAppended)
                 return START_NOT_STICKY
             }

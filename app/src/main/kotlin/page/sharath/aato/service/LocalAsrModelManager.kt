@@ -243,6 +243,13 @@ class LocalAsrModelManager(context: Context) {
             }
             _downloadState.value = DownloadState.Idle
             _catalogVersion.value = _catalogVersion.value + 1
+            // Auto-activate and pre-warm the downloaded model immediately
+            runCatching {
+                val app = page.sharath.aato.AatoApp.instance
+                app.prefs.asrEngine = page.sharath.aato.core.AsrClient.ENGINE_LOCAL_SHERPA
+                app.prefs.asrLocalModelId = spec.id
+                app.localAsrEngine.warmUpAsync(spec.id)
+            }
         } catch (_: InterruptedException) {
             cleanupPartialFiles(dir)
             _downloadState.value = DownloadState.Idle

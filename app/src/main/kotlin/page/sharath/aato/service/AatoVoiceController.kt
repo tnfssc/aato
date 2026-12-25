@@ -58,6 +58,12 @@ class AatoVoiceController(
     private val transcribeExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "aato-asr-worker").apply { isDaemon = true }
     }
+    private val interimExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aato-asr-interim").apply { isDaemon = true }
+    }
+    private val interimInFlight = AtomicBoolean(false)
+    @Volatile
+    private var lastInterimDispatchMs = 0L
 
     private val sessionGen = AtomicInteger(0)
     private val recordingActive = AtomicBoolean(false)
@@ -78,8 +84,11 @@ class AatoVoiceController(
 
     // Android platform SpeechRecognizer fallback state
     private var sysRecognizer: SpeechRecognizer? = null
+    @Volatile
+    private var activeSysGen: Int = -1
     private var sysLastPartial: String = ""
     private var sysSuppressNextClientError: Boolean = false
+    private var realtimeReconnectAttempts: Int = 0
 
     val isListening: Boolean
         get() = listening
@@ -112,13 +121,20 @@ class AatoVoiceController(
     }
 
     /**
-     * Resolves the active ASR engine from preferences. Returns a failure message if the chosen
-     * engine needs setup (API key or local model download).
+     * Resolves the best ready ASR engine from preferences. Never dead-ends the user on first tap:
+     * if a cloud key or local neural model isn't configured yet, seamlessly falls back to Android's
+     * built-in recognizer so Skydive voice works immediately out of the box.
      */
     private fun resolveEngineAndValidate(): Pair<String, String?> {
         val app = AatoApp.instance
         val prefs = app.prefs
         val eng = prefs.asrEngine
+        val hasSystemFallback = SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ||
+            SpeechRecognizer.isRecognitionAvailable(appContext)
+
+        fun fallbackOrError(setupMsg: String): Pair<String, String?> =
+            if (hasSystemFallback) AsrClient.ENGINE_SYSTEM to null else eng to setupMsg
+
         return when (eng) {
             AsrClient.ENGINE_LOCAL_SHERPA -> {
                 val modelId = prefs.asrLocalModelId
@@ -131,7 +147,7 @@ class AatoVoiceController(
                         eng to null
                     } else {
                         val spec = LocalAsrModelManager.specFor(modelId)
-                        eng to "Download ${spec.name} in Settings → Voice & ASR"
+                        fallbackOrError("Download ${spec.name} in Settings → Voice & ASR")
                     }
                 }
             }
@@ -140,7 +156,7 @@ class AatoVoiceController(
             AsrClient.ENGINE_OPENAI_HTTP,
             -> {
                 if (prefs.getAsrApiKey(eng).isBlank()) {
-                    eng to "Add OpenAI API key in Settings → Voice & ASR"
+                    fallbackOrError("Add OpenAI API key in Settings → Voice & ASR")
                 } else {
                     eng to null
                 }
@@ -148,7 +164,7 @@ class AatoVoiceController(
 
             AsrClient.ENGINE_GROQ -> {
                 if (prefs.getAsrApiKey(eng).isBlank()) {
-                    eng to "Add Groq API key in Settings → Voice & ASR"
+                    fallbackOrError("Add Groq API key in Settings → Voice & ASR")
                 } else {
                     eng to null
                 }
@@ -156,7 +172,7 @@ class AatoVoiceController(
 
             AsrClient.ENGINE_DEEPGRAM -> {
                 if (prefs.getAsrApiKey(eng).isBlank()) {
-                    eng to "Add Deepgram API key in Settings → Voice & ASR"
+                    fallbackOrError("Add Deepgram API key in Settings → Voice & ASR")
                 } else {
                     eng to null
                 }
@@ -164,7 +180,7 @@ class AatoVoiceController(
 
             AsrClient.ENGINE_CUSTOM -> {
                 if (prefs.asrCustomBaseUrl.isBlank()) {
-                    eng to "Set Custom ASR URL in Settings → Voice & ASR"
+                    fallbackOrError("Set Custom ASR URL in Settings → Voice & ASR")
                 } else {
                     eng to null
                 }
@@ -217,6 +233,7 @@ class AatoVoiceController(
             sysRecognizer = null
         }
         runCatching { transcribeExecutor.shutdownNow() }
+        runCatching { interimExecutor.shutdownNow() }
     }
 
     private fun stopInternal(flushUtterance: Boolean) {
@@ -268,57 +285,80 @@ class AatoVoiceController(
     // -------------------------------------------------------------------------
 
     private fun startRealtimeStreamingSession(gen: Int, engine: String): Boolean {
+        realtimeReconnectAttempts = 0
         val app = AatoApp.instance
         val cfg = app.prefs.toAsrConfig(engine)
         setListeningState(true)
         emitStatus("Connecting…")
 
-        val handle = app.asrClient.openRealtimeStream(
-            config = cfg,
-            listener = object : AsrClient.RealtimeStreamListener {
-                override fun onConnected() {
-                    if (destroyed || sessionGen.get() != gen) return
-                    emitStatus(if (mode == Mode.CONTINUOUS_LIVE) "Live · listening" else "Listening…")
-                }
-
-                override fun onSpeechState(speaking: Boolean) {
-                    if (destroyed || sessionGen.get() != gen) return
-                    if (speaking) emitStatus("Hearing you…")
-                }
-
-                override fun onPartial(text: String) {
-                    if (destroyed || sessionGen.get() != gen) return
-                    runOnMain { onPartial(text) }
-                }
-
-                override fun onFinal(text: String) {
-                    if (destroyed) return
-                    val clean = UtteranceFilter.clean(text)
-                    if (clean.isEmpty()) return
-                    runOnMain { onFinal(clean) }
-                    if (mode == Mode.SINGLE_UTTERANCE && sessionGen.get() == gen) {
-                        stopInternal(flushUtterance = false)
-                    } else if (sessionGen.get() == gen) {
-                        emitStatus("Live · listening")
+        fun openSocket() {
+            if (destroyed || sessionGen.get() != gen) return
+            val handle = app.asrClient.openRealtimeStream(
+                config = cfg,
+                listener = object : AsrClient.RealtimeStreamListener {
+                    override fun onConnected() {
+                        if (destroyed || sessionGen.get() != gen) return
+                        realtimeReconnectAttempts = 0
+                        emitStatus(if (mode == Mode.CONTINUOUS_LIVE) "Live · listening" else "Listening…")
                     }
-                }
 
-                override fun onError(message: String) {
-                    if (destroyed || sessionGen.get() != gen) return
-                    Log.w("AatoVoice", "Realtime stream error ($engine): $message")
-                    stopInternal(flushUtterance = false)
-                    emitError(message)
-                }
-
-                override fun onClosed() {
-                    if (destroyed || sessionGen.get() != gen) return
-                    if (recordingActive.get()) {
-                        stopInternal(flushUtterance = false)
+                    override fun onSpeechState(speaking: Boolean) {
+                        if (destroyed || sessionGen.get() != gen) return
+                        if (speaking) emitStatus("Hearing you…")
                     }
-                }
-            },
-        )
-        activeStream = handle
+
+                    override fun onPartial(text: String) {
+                        if (destroyed || sessionGen.get() != gen) return
+                        runOnMain { onPartial(text) }
+                    }
+
+                    override fun onFinal(text: String) {
+                        if (destroyed) return
+                        val clean = UtteranceFilter.clean(text)
+                        if (clean.isEmpty()) return
+                        runOnMain { onFinal(clean) }
+                        if (mode == Mode.SINGLE_UTTERANCE && sessionGen.get() == gen) {
+                            stopInternal(flushUtterance = false)
+                        } else if (sessionGen.get() == gen) {
+                            emitStatus("Live · listening")
+                        }
+                    }
+
+                    override fun onError(message: String) {
+                        if (destroyed || sessionGen.get() != gen) return
+                        Log.w("AatoVoice", "Realtime stream error ($engine): $message")
+                        val isAuthErr = message.contains("401") || message.contains("403") || message.contains("invalid_api_key", ignoreCase = true)
+                        if (mode == Mode.CONTINUOUS_LIVE && recordingActive.get() && !isAuthErr && realtimeReconnectAttempts < 4) {
+                            realtimeReconnectAttempts++
+                            emitStatus("Reconnecting…")
+                            runCatching { activeStream?.close() }
+                            activeStream = null
+                            mainHandler.postDelayed({ openSocket() }, 650L * realtimeReconnectAttempts)
+                            return
+                        }
+                        stopInternal(flushUtterance = false)
+                        emitError(message)
+                    }
+
+                    override fun onClosed() {
+                        if (destroyed || sessionGen.get() != gen) return
+                        if (mode == Mode.CONTINUOUS_LIVE && recordingActive.get() && realtimeReconnectAttempts < 4) {
+                            realtimeReconnectAttempts++
+                            emitStatus("Reconnecting…")
+                            activeStream = null
+                            mainHandler.postDelayed({ openSocket() }, 550L * realtimeReconnectAttempts)
+                            return
+                        }
+                        if (recordingActive.get()) {
+                            stopInternal(flushUtterance = false)
+                        }
+                    }
+                },
+            )
+            activeStream = handle
+        }
+
+        openSocket()
 
         return startAudioCaptureLoop(gen) { samples, readCount, rmsNorm ->
             runOnMain { if (!destroyed && listening) onRms(rmsNorm) }
@@ -338,29 +378,52 @@ class AatoVoiceController(
         }
         val vad = EnergyVad(
             sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
-            preRollMs = 320,
-            onsetMs = 80,
+            preRollMs = 300,
+            onsetMs = 60,
             silenceHangoverMs = prefs.asrSilenceMs,
-            minSpeechMs = 240,
+            minSpeechMs = 200,
             maxUtteranceMs = 28_000,
         )
         activeVad = vad
+        lastInterimDispatchMs = 0L
+        interimInFlight.set(false)
         setListeningState(true)
         emitStatus(
             when {
                 engine == AsrClient.ENGINE_LOCAL_SHERPA && !app.localAsrEngine.isModelLoaded(prefs.asrLocalModelId) ->
                     "Loading local model…"
-                mode == Mode.CONTINUOUS_LIVE -> "Live · listening"
+                mode == Mode.CONTINUOUS_LIVE -> "Listening…"
                 else -> "Listening…"
             },
         )
+
+        val supportsFastInterim = engine == AsrClient.ENGINE_GROQ ||
+            engine == AsrClient.ENGINE_CUSTOM ||
+            (engine == AsrClient.ENGINE_LOCAL_SHERPA && app.localAsrEngine.isModelLoaded(prefs.asrLocalModelId))
 
         return startAudioCaptureLoop(gen) { samples, readCount, _ ->
             val res = vad.process(samples, readCount)
             runOnMain { if (!destroyed && listening) onRms(res.rmsNormalized) }
             if (res.startedSpeech) {
                 emitStatus("Hearing you…")
+                lastInterimDispatchMs = System.currentTimeMillis()
             }
+
+            // Progressive live captions while speaking so the Skydive pill shows words in real time!
+            if (res.inUtterance && res.activeSpeechMs >= 550 && supportsFastInterim) {
+                val now = System.currentTimeMillis()
+                val intervalMs = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) 750L else 600L
+                if (now - lastInterimDispatchMs >= intervalMs && interimInFlight.compareAndSet(false, true)) {
+                    val snap = vad.snapshotActiveUtterance()
+                    if (snap != null && snap.size > 6400) {
+                        lastInterimDispatchMs = now
+                        dispatchInterimTranscription(gen, engine, snap)
+                    } else {
+                        interimInFlight.set(false)
+                    }
+                }
+            }
+
             val completed = res.completedUtterancePcm
             if (completed != null && completed.isNotEmpty()) {
                 emitStatus("Transcribing…")
@@ -373,6 +436,35 @@ class AatoVoiceController(
                 } else {
                     dispatchBatchTranscription(gen, engine, completed, allowAfterStop = false)
                 }
+            }
+        }
+    }
+
+    private fun dispatchInterimTranscription(gen: Int, engine: String, pcm16: ByteArray) {
+        val app = AatoApp.instance
+        val prefs = app.prefs
+        val localModelId = prefs.asrLocalModelId
+        val cfg = prefs.toAsrConfig(engine)
+        interimExecutor.execute {
+            try {
+                if (destroyed || sessionGen.get() != gen || !recordingActive.get()) return@execute
+                val result = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
+                    app.localAsrEngine.transcribePcm16(
+                        modelId = localModelId,
+                        pcm16 = pcm16,
+                        sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
+                    )
+                } else {
+                    val wav = SpeechAudioUtil.pcm16ToWav(pcm16, sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
+                    app.asrClient.transcribeWav(cfg, wav)
+                }
+                if (destroyed || sessionGen.get() != gen || !recordingActive.get()) return@execute
+                val text = UtteranceFilter.clean(result.getOrDefault(""))
+                if (text.isNotEmpty()) {
+                    runOnMain { if (!destroyed && sessionGen.get() == gen) onPartial(text) }
+                }
+            } finally {
+                interimInFlight.set(false)
             }
         }
     }
@@ -421,11 +513,12 @@ class AatoVoiceController(
                 onFailure = { err ->
                     val msg = err.message?.takeIf { it.isNotBlank() } ?: "Transcription failed"
                     Log.w("AatoVoice", "Batch ASR failed ($engine): $msg")
-                    if (mode == Mode.SINGLE_UTTERANCE) {
+                    val isFatalAuth = msg.contains("401") || msg.contains("403") || msg.contains("Invalid API", ignoreCase = true)
+                    if (mode == Mode.SINGLE_UTTERANCE || isFatalAuth) {
                         emitError(msg)
                     } else {
-                        emitStatus("ASR error: ${msg.take(32)}")
-                        emitError(msg)
+                        // In continuous live mode, keep the mic alive through transient ASR hiccups!
+                        emitStatus("Retrying · keep speaking")
                     }
                 },
             )
@@ -451,7 +544,7 @@ class AatoVoiceController(
         val bufferBytes = maxOf(minBuf * 2, sampleRate * 2 / 4) // >= 250ms ring buffer
         val recorder = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -527,7 +620,7 @@ class AatoVoiceController(
     // Path 3: Android Platform SpeechRecognizer (Explicit Opt-In Fallback)
     // -------------------------------------------------------------------------
 
-    private fun ensureSystemRecognizerOnMain(gen: Int): SpeechRecognizer? {
+    private fun ensureSystemRecognizerOnMain(): SpeechRecognizer? {
         if (destroyed) return null
         sysRecognizer?.let { return it }
         val created = runCatching {
@@ -561,12 +654,27 @@ class AatoVoiceController(
                     onRms(0f)
                 }
 
+                private fun scheduleContinuousRestart(delayMs: Long) {
+                    val expectedGen = activeSysGen
+                    if (mode != Mode.CONTINUOUS_LIVE || expectedGen <= 0 || sessionGen.get() != expectedGen) return
+                    mainHandler.postDelayed(
+                        {
+                            if (!destroyed && activeSysGen == expectedGen && sessionGen.get() == expectedGen) {
+                                restartSystemListening()
+                            }
+                        },
+                        delayMs,
+                    )
+                }
+
                 override fun onError(error: Int) {
                     onRms(0f)
                     if (destroyed) return
+                    val curGen = activeSysGen
+                    val isLiveSession = mode == Mode.CONTINUOUS_LIVE && curGen > 0 && sessionGen.get() == curGen
                     if (sysSuppressNextClientError && error == SpeechRecognizer.ERROR_CLIENT) {
                         sysSuppressNextClientError = false
-                        setListeningState(false)
+                        if (!isLiveSession) setListeningState(false)
                         return
                     }
                     sysSuppressNextClientError = false
@@ -576,18 +684,23 @@ class AatoVoiceController(
                         val fallback = sysLastPartial
                         sysLastPartial = ""
                         onFinal(fallback)
-                        if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen) {
-                            mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 250L)
+                        if (isLiveSession) {
+                            scheduleContinuousRestart(220L)
                             return
                         }
                         setListeningState(false)
                         return
                     }
-                    if (mode == Mode.CONTINUOUS_LIVE &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                        sessionGen.get() == gen
+                    if (isLiveSession && (
+                            error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_AUDIO
+                        )
                     ) {
-                        mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 300L)
+                        val backoff = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 420L else 280L
+                        scheduleContinuousRestart(backoff)
                         return
                     }
                     setListeningState(false)
@@ -606,8 +719,9 @@ class AatoVoiceController(
                     } else if (mode == Mode.SINGLE_UTTERANCE) {
                         onError("No speech heard")
                     }
-                    if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen) {
-                        mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 250L)
+                    val curGen = activeSysGen
+                    if (mode == Mode.CONTINUOUS_LIVE && curGen > 0 && sessionGen.get() == curGen) {
+                        scheduleContinuousRestart(220L)
                     } else {
                         setListeningState(false)
                     }
@@ -651,7 +765,8 @@ class AatoVoiceController(
         }
         var started = true
         runOnMain {
-            val sr = ensureSystemRecognizerOnMain(gen)
+            activeSysGen = gen
+            val sr = ensureSystemRecognizerOnMain()
             if (sr == null) {
                 started = false
                 onError("Speech recognition unavailable")

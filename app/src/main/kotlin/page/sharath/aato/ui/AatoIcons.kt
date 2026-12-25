@@ -473,6 +473,17 @@ fun MicIcon(color: Color = AatoColors.SubInk, size: Dp = 18.dp, modifier: Modifi
 }
 
 @Composable
+fun WaveformIcon(color: Color = AatoColors.Emerald, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    AatoGlyph(color, size, modifier) {
+        line(4.5f, 9.5f, 4.5f, 14.5f)
+        line(8.25f, 6.5f, 8.25f, 17.5f)
+        line(12f, 4.5f, 12f, 19.5f)
+        line(15.75f, 7f, 15.75f, 17f)
+        line(19.5f, 9.5f, 19.5f, 14.5f)
+    }
+}
+
+@Composable
 fun MenuIcon(color: Color = AatoColors.Ink, size: Dp = 18.dp, modifier: Modifier = Modifier) {
     AatoGlyph(color, size, modifier) {
         line(4f, 6.8f, 20f, 6.8f)

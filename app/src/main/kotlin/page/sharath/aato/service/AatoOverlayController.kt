@@ -136,36 +136,53 @@ class AatoOverlayController(
     private var orbDismissedTemporarily = false
     private var externalImeVisible = false
 
-    // Surface 2: Live run dynamic pill (compact centered capsule + Live Mic + Stop circle)
+    // Surface 2: Unified Skydive Floating Bar (Live 5-bar waveform + captions + inline type + Stop/Close)
     private var dockView: FrameLayout? = null
     private var dockLp: WindowManager.LayoutParams? = null
+    private var dockCapsule: LinearLayout? = null
     private var statusTitle: TextView? = null
     private var statusSub: TextView? = null
     private var stepBadge: TextView? = null
-    private var liveDot: View? = null
-    private var dockMicBtn: FrameLayout? = null
-    private var dockMicGlyph: OverlayGlyphView? = null
-    private var dotAnim: ValueAnimator? = null
+    private var dockWaveformWrap: FrameLayout? = null
+    private var dockWaveformView: SkydiveWaveformView? = null
+    private var dockKeyboardBtn: FrameLayout? = null
+    private var dockKeyboardGlyph: OverlayGlyphView? = null
+    private var dockActionBtn: FrameLayout? = null
+    private var dockActionGlyph: OverlayGlyphView? = null
+    private var dockInlineRow: LinearLayout? = null
+    private var dockInlineInput: EditText? = null
     private var snapAnim: ValueAnimator? = null
-    private var dockedAtTop = false
+    private var dockedAtTop = true
 
-    // Surface 2b: Hands-Free Live Voice Pill (idle continuous VAD / Realtime steering surface)
+    // Full-duplex Skydive voice session state (survives withOverlaySuspended and run transitions)
     private var liveVoiceController: AatoVoiceController? = null
     @Volatile
     private var liveVoiceActive = false
+    @Volatile
+    private var liveVoiceHandoffUntilMs = 0L
+    private var skydiveInlineTypeOpen = false
+    private var skydiveBarPinned = false
     private var liveVoicePartial = ""
-    private var liveVoiceStatus = "Live · listening"
-    private var livePillView: FrameLayout? = null
-    private var livePillLp: WindowManager.LayoutParams? = null
-    private var livePillTitle: TextView? = null
-    private var livePillSub: TextView? = null
-    private var livePillDot: View? = null
-    private var livePillMicBtn: FrameLayout? = null
-    private var livePillDotAnim: ValueAnimator? = null
-    private var livePillSnapAnim: ValueAnimator? = null
+    private var liveVoiceStatus = "Listening · speak anytime"
 
     val isLiveVoiceActive: Boolean
         get() = liveVoiceActive
+
+    /**
+     * Arms a seamless voice handoff from in-app `StreamScreen` to the floating Skydive Bar:
+     * the moment Aato navigates to another app (`setInOwnApp(false)`), the live microphone
+     * automatically stays hot on top of the screen with zero interruption.
+     */
+    fun armLiveVoiceHandoff(windowMs: Long = 30_000L) {
+        liveVoiceHandoffUntilMs = SystemClock.elapsedRealtime() + windowMs
+    }
+
+    fun disarmLiveVoiceHandoff() {
+        liveVoiceHandoffUntilMs = 0L
+    }
+
+    private fun shouldShowSkydiveBar(): Boolean =
+        isActiveSession || liveVoiceActive || skydiveBarPinned || skydiveInlineTypeOpen
 
     // Surface 3: Collapsible Ask Takeover island / minimized edge pill / Choice card
     private var askView: LinearLayout? = null
@@ -353,25 +370,33 @@ class AatoOverlayController(
         ui.post {
             if (nowOwn) {
                 telemetryOverlay.cancelImmediate()
+                stopLiveVoiceModeInternal(immediate = true)
+                skydiveBarPinned = false
+                skydiveInlineTypeOpen = false
                 detachOrb(immediate = true)
                 detachDismissZone(immediate = true)
                 detachDock(immediate = true)
-                detachLiveVoicePill(immediate = true)
                 collapseDrawer(immediate = true)
                 dismissCompletionBanner(immediate = true)
                 removeAskViewsImmediate()
             } else {
                 if (isSuspended || onLockscreen) return@post
-                if (isActiveSession) {
-                    if (dockView == null) attachDock()
-                    startDotPulse()
+                val handoffArmed = liveVoiceHandoffUntilMs > SystemClock.elapsedRealtime()
+                if (handoffArmed && !inProtectedApp) {
+                    liveVoiceHandoffUntilMs = 0L
+                    skydiveBarPinned = true
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
+                    // Small delay ensures StreamScreen's ON_PAUSE AudioRecord release finishes cleanly first
+                    ui.postDelayed({
+                        if (inOwnApp != true && !isSuspended && !onLockscreen && !inProtectedApp && skydiveBarPinned) {
+                            openSkydiveBar(startVoice = true, focusInlineType = false)
+                        }
+                    }, 240L)
+                } else if (shouldShowSkydiveBar()) {
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
                 } else {
                     restoreAskSurfaceIfPending()
-                    if (liveVoiceActive) {
-                        if (livePillView == null) attachLiveVoicePill()
-                    } else {
-                        ensureIdleOrbIfAllowed()
-                    }
+                    ensureIdleOrbIfAllowed()
                 }
             }
         }
@@ -391,16 +416,11 @@ class AatoOverlayController(
                 detachAllForSuspendOnMain()
             } else {
                 if (isSuspended || inOwnApp == true) return@post
-                if (isActiveSession) {
-                    if (dockView == null) attachDock()
-                    startDotPulse()
+                if (shouldShowSkydiveBar()) {
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
                 } else {
                     restoreAskSurfaceIfPending()
-                    if (liveVoiceActive) {
-                        if (livePillView == null) attachLiveVoicePill()
-                    } else {
-                        ensureIdleOrbIfAllowed()
-                    }
+                    ensureIdleOrbIfAllowed()
                 }
             }
         }
@@ -436,7 +456,6 @@ class AatoOverlayController(
     fun isAnyOverlayAttached(): Boolean =
         orbView?.isAttachedToWindow == true ||
             dockView?.isAttachedToWindow == true ||
-            livePillView?.isAttachedToWindow == true ||
             askView?.isAttachedToWindow == true ||
             askMinPill?.isAttachedToWindow == true ||
             drawerRoot?.isAttachedToWindow == true ||
@@ -475,17 +494,8 @@ class AatoOverlayController(
             dismissAskOverlay(immediate = false)
             detachOrb(immediate = false)
             detachDismissZone(immediate = true)
-            detachLiveVoicePill(immediate = true)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
-                if (dockView == null) attachDock()
-                stepBadge?.text = ""
-                crossfadeText(statusTitle, initialStatus)
-                updateDockSub(
-                    if (liveVoiceActive) liveVoicePartial.ifBlank { liveVoiceStatus } else "Tap to steer · Drag to move",
-                    monospace = false,
-                )
-                refreshDockMicVisual()
-                startDotPulse()
+                if (dockView == null) attachDock() else refreshSkydiveBarState()
             }
             if (drawerRoot != null) refreshDrawerContent()
         }
@@ -496,9 +506,7 @@ class AatoOverlayController(
         lastStatus = status
         lastStep = step
         ui.post {
-            val primary = lastPlanSummary.ifBlank { status }
-            crossfadeText(statusTitle, primary)
-            stepBadge?.text = formatStepCounter()
+            refreshSkydiveBarState()
             if (drawerRoot != null && drawerSelectedChatId == chatId) {
                 updateDrawerLiveStatusStrip()
             }
@@ -520,9 +528,7 @@ class AatoOverlayController(
             else -> ""
         }
         ui.post {
-            val primary = lastPlanSummary.ifBlank { lastStatus }
-            crossfadeText(statusTitle, primary)
-            stepBadge?.text = formatStepCounter()
+            refreshSkydiveBarState()
             if (drawerRoot != null && drawerSelectedChatId == chatId) {
                 updateDrawerLiveStatusStrip()
             }
@@ -537,9 +543,7 @@ class AatoOverlayController(
             while (recentCliLines.size > 16) recentCliLines.removeFirst()
         }
         ui.post {
-            if (!liveVoiceActive && lastCliCommand.isNotEmpty()) {
-                updateDockSub(lastCliCommand, monospace = true)
-            }
+            if (!liveVoiceActive) refreshSkydiveBarState()
             if (drawerRoot != null) refreshDrawerCliTail()
         }
     }
@@ -569,15 +573,19 @@ class AatoOverlayController(
         lastPlanTotal = 0
         lastCliCommand = ""
         ui.post {
-            detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
-                if (liveVoiceActive) {
-                    attachLiveVoicePill()
+                if (liveVoiceActive || skydiveBarPinned) {
+                    // Seamless Skydive continuity: keep the exact same bar anchored & listening!
+                    liveVoiceStatus = body.trim().take(48).ifBlank { "Done · listening" }
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
                 } else {
+                    detachDock(immediate = false)
                     ensureIdleOrbIfAllowed()
                     showCompletionBanner(chatId, title, body)
                 }
+            } else if (!liveVoiceActive && !skydiveBarPinned) {
+                detachDock(immediate = true)
             }
             if (drawerRoot != null) refreshDrawerContent()
         }
@@ -590,10 +598,17 @@ class AatoOverlayController(
         lastPlanTotal = 0
         lastCliCommand = ""
         ui.post {
-            detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
-                if (liveVoiceActive) attachLiveVoicePill() else ensureIdleOrbIfAllowed()
+                if (liveVoiceActive || skydiveBarPinned) {
+                    liveVoiceStatus = "Stopped · listening"
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
+                } else {
+                    detachDock(immediate = false)
+                    ensureIdleOrbIfAllowed()
+                }
+            } else if (!liveVoiceActive && !skydiveBarPinned) {
+                detachDock(immediate = true)
             }
             if (drawerRoot != null) refreshDrawerContent()
         }
@@ -616,8 +631,12 @@ class AatoOverlayController(
         askMinimized = false
         runOnMain {
             detachAskViews(immediate = immediate)
-            if (!isSuspended && inOwnApp != true && !isActiveSession && drawerRoot == null) {
-                ensureIdleOrbIfAllowed()
+            if (!isSuspended && inOwnApp != true && !onLockscreen && drawerRoot == null) {
+                if (shouldShowSkydiveBar()) {
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
+                } else {
+                    ensureIdleOrbIfAllowed()
+                }
             } else {
                 refreshOrbVisual()
             }
@@ -633,7 +652,6 @@ class AatoOverlayController(
         telemetryOverlay.cancelImmediate()
 
         val hadAny = dockView != null ||
-            livePillView != null ||
             orbView != null ||
             askView != null ||
             askMinPill != null ||
@@ -661,31 +679,18 @@ class AatoOverlayController(
             if (suspendDepth.decrementAndGet() == 0) {
                 ui.post {
                     if (isSuspended || inOwnApp == true || onLockscreen) return@post
-                    if (isActiveSession) {
+                    if (shouldShowSkydiveBar()) {
                         val v = dockView
                         val lp = dockLp
                         if (v != null && lp != null && !v.isAttachedToWindow) {
                             runCatching { wm.addView(v, lp) }
-                            refreshDockMicVisual()
-                            startDotPulse()
+                            refreshSkydiveBarState()
                         } else if (v == null) {
                             attachDock()
-                            startDotPulse()
                         }
                     } else {
                         restoreAskSurfaceIfPending()
-                        if (liveVoiceActive) {
-                            val lv = livePillView
-                            val llp = livePillLp
-                            if (lv != null && llp != null && !lv.isAttachedToWindow) {
-                                runCatching { wm.addView(lv, llp) }
-                                startLivePillDotPulse()
-                            } else if (lv == null) {
-                                attachLiveVoicePill()
-                            }
-                        } else {
-                            ensureIdleOrbIfAllowed()
-                        }
+                        ensureIdleOrbIfAllowed()
                     }
                 }
             }
@@ -699,8 +704,14 @@ class AatoOverlayController(
         askSnapAnim?.cancel()
         dismissCompletionBanner(immediate = true)
         detachDismissZone(immediate = true)
+        if (skydiveInlineTypeOpen) {
+            skydiveInlineTypeOpen = false
+            dockInlineRow?.visibility = View.GONE
+            dockLp?.let { lp ->
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+        }
         dockView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
-        livePillView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
         orbView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
         removeAskViewsImmediate()
         if (drawerRoot != null) collapseDrawer(immediate = true)
@@ -715,7 +726,6 @@ class AatoOverlayController(
         runOnMain {
             stopLiveVoiceModeInternal(immediate = true)
             detachDock(immediate = true)
-            detachLiveVoicePill(immediate = true)
             detachOrb(immediate = true)
             detachDismissZone(immediate = true)
             collapseDrawer(immediate = true)
@@ -1024,14 +1034,14 @@ class AatoOverlayController(
     }
 
     private fun ensureIdleOrbIfAllowed() {
-        if (isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || liveVoiceActive || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || shouldShowSkydiveBar() || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         if (!AatoApp.instance.prefs.floatingBubbleEnabled) return
         if (orbView == null) attachOrb() else refreshOrbVisual()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
-        if (orbView != null || isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || liveVoiceActive || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (orbView != null || isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || shouldShowSkydiveBar() || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         val size = px(52)
         val hasPendingAsk = activeAskPayload != null || AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         orbTucked = false
@@ -1081,8 +1091,8 @@ class AatoOverlayController(
             if (!dragged && orbDragging) {
                 longPressed = true
                 orbDragging = false
-                AatoHaptics.confirm(orb)
-                toggleLiveVoiceMode(orb)
+                AatoHaptics.tick(orb)
+                openFloatingChatDrawer(activeAskChatId ?: AatoApp.instance.chats.activeChatId.value)
             }
         }
 
@@ -1230,8 +1240,9 @@ class AatoOverlayController(
                             )
                             refreshOrbVisual()
                         } else {
-                            AatoHaptics.tick(v)
-                            openFloatingChatDrawer(activeAskChatId ?: AatoApp.instance.chats.activeChatId.value)
+                            // 1-tap Floating Orb -> instant Skydive Voice Bar (live mic hot, zero giant sheet blocking screen!)
+                            AatoHaptics.confirm(v)
+                            openSkydiveBar(startVoice = true, focusInlineType = false)
                         }
                     }
                     true
@@ -1414,10 +1425,16 @@ class AatoOverlayController(
     }
 
     // -------------------------------------------------------------------------
-    // Surface 2: Live Run Dynamic Pill (Compact Centered Capsule + Stop Circle)
+    // Surface 2: Unified Skydive Floating Bar
+    // (Live 5-bar waveform · streaming captions · 1-tap inline type · Stop/Close)
     // -------------------------------------------------------------------------
 
-    private fun computeDockCapsuleWidth(sw: Int): Int = minOf(sw - px(28), px(360))
+    private fun computeDockCapsuleWidth(sw: Int): Int = minOf(sw - px(24), px(376))
+
+    private fun skydiveBarSurfaceColor(t: OverlayPalette): Int {
+        // High-opacity frosted obsidian/bone so home screen & app chrome never bleed through.
+        return if (t.isDark) 0xF5111216.toInt() else 0xFAFFFFFF.toInt()
+    }
 
     private fun formatStepCounter(): String = when {
         lastPlanTotal > 0 -> "${lastPlanCompleted.coerceAtMost(lastPlanTotal)}/$lastPlanTotal"
@@ -1425,45 +1442,226 @@ class AatoOverlayController(
         else -> ""
     }
 
-    private fun updateDockSub(text: String, monospace: Boolean = false) {
+    private fun refreshSkydiveBarState() {
+        val capsule = dockCapsule ?: return
+        val title = statusTitle ?: return
         val sub = statusSub ?: return
-        if (text.isBlank()) {
-            sub.visibility = View.GONE
+        val badge = stepBadge
+        val wfWrap = dockWaveformWrap
+        val wf = dockWaveformView
+        val kbBtn = dockKeyboardBtn
+        val kbGlyph = dockKeyboardGlyph
+        val actBtn = dockActionBtn
+        val actGlyph = dockActionGlyph
+        val t = resolveOverlayPalette()
+
+        // 1. Capsule surface + crisp emerald rim while live mic or run is active
+        val activeGlow = liveVoiceActive || isActiveSession
+        (capsule.background as? GradientDrawable)?.apply {
+            setColor(skydiveBarSurfaceColor(t))
+            cornerRadius = if (skydiveInlineTypeOpen) 22f * dp else 26f * dp
+            setStroke(
+                if (activeGlow) maxOf(hairlinePx, (1.0f * dp).toInt()) else hairlinePx,
+                if (activeGlow) t.emeraldStroke else t.dockRim,
+            )
+        }
+
+        // 2. Left 5-bar live waveform (tap to mute/unmute in-place)
+        (wfWrap?.background as? GradientDrawable)?.apply {
+            setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
+            if (liveVoiceActive) {
+                setStroke(maxOf(1, (1.0f * dp).toInt()), t.emeraldStroke)
+            } else {
+                setStroke(0, 0)
+            }
+        }
+        wfWrap?.contentDescription = if (liveVoiceActive) "Mute microphone" else "Unmute microphone"
+        wf?.setActive(active = liveVoiceActive, activeColor = t.emerald, mutedColor = t.muted)
+
+        // 3. Center live captions + action status
+        val primaryText = when {
+            liveVoicePartial.isNotBlank() -> "“$liveVoicePartial”"
+            isActiveSession -> lastPlanSummary.ifBlank { lastStatus.ifBlank { "Working…" } }
+            liveVoiceActive -> {
+                if (
+                    liveVoiceStatus.startsWith("Sent:") ||
+                    liveVoiceStatus.startsWith("Steered:") ||
+                    liveVoiceStatus.startsWith("Replied:") ||
+                    liveVoiceStatus.startsWith("Done") ||
+                    liveVoiceStatus.startsWith("Stopped")
+                ) {
+                    liveVoiceStatus
+                } else {
+                    "Listening…"
+                }
+            }
+            skydiveInlineTypeOpen -> "Type to act"
+            else -> "Mic muted"
+        }
+        if (title.text?.toString() != primaryText) {
+            if (liveVoicePartial.isNotBlank()) {
+                title.text = primaryText
+            } else {
+                crossfadeText(title, primaryText)
+            }
+        }
+
+        val (subText, subColor, mono) = when {
+            liveVoiceActive && isActiveSession -> {
+                val liveSub = liveVoiceStatus.takeIf {
+                    it.isNotBlank() && !it.equals(primaryText, ignoreCase = true)
+                } ?: "Listening · speak to steer"
+                Triple(liveSub, t.emerald, false)
+            }
+            isActiveSession -> Triple(
+                lastCliCommand.ifBlank { "Tap to expand · bars to steer" },
+                t.subInk,
+                lastCliCommand.isNotBlank(),
+            )
+            liveVoiceActive -> {
+                val liveSub = liveVoiceStatus.takeIf {
+                    it.isNotBlank() &&
+                        !it.equals(primaryText, ignoreCase = true) &&
+                        !it.startsWith("Listening", ignoreCase = true)
+                } ?: "Speak to act · tap bars to mute"
+                Triple(liveSub, t.emerald, false)
+            }
+            skydiveInlineTypeOpen -> Triple(
+                "Tap bars to talk instead",
+                t.subInk,
+                false,
+            )
+            else -> Triple(
+                "Tap bars to unmute",
+                t.subInk,
+                false,
+            )
+        }
+        sub.visibility = if (subText.isBlank()) View.GONE else View.VISIBLE
+        sub.setTextColor(subColor)
+        sub.typeface = if (mono) Typeface.MONOSPACE else Typeface.DEFAULT
+        if (sub.text?.toString() != subText) {
+            sub.text = subText
+        }
+
+        // 4. Step counter pill (only while actively running)
+        val counter = if (isActiveSession) formatStepCounter() else ""
+        badge?.visibility = if (counter.isNotBlank()) View.VISIBLE else View.GONE
+        badge?.text = counter
+
+        // 5. Inline keyboard toggle button
+        (kbBtn?.background as? GradientDrawable)?.apply {
+            setColor(if (skydiveInlineTypeOpen) t.primary else t.surfaceRaised)
+        }
+        kbGlyph?.setGlyph(
+            OverlayGlyphView.Glyph.KEYBOARD,
+            if (skydiveInlineTypeOpen) t.onPrimary else t.ink,
+        )
+        kbBtn?.contentDescription = if (skydiveInlineTypeOpen) "Hide keyboard input" else "Type command"
+
+        // 6. Right context-smart Stop (during run) / Close ✕ (when idle)
+        (actBtn?.background as? GradientDrawable)?.apply {
+            setColor(if (isActiveSession) t.dangerTint else t.surfaceRaised)
+        }
+        actGlyph?.setGlyph(
+            if (isActiveSession) OverlayGlyphView.Glyph.STOP else OverlayGlyphView.Glyph.CLOSE,
+            if (isActiveSession) t.danger else t.ink,
+        )
+        actBtn?.contentDescription = if (isActiveSession) "Stop Aato" else "Close Skydive bar"
+    }
+
+    private fun setSkydiveInlineInputOpen(open: Boolean) {
+        val host = dockView ?: return
+        val lp = dockLp ?: return
+        val row = dockInlineRow ?: return
+        val inp = dockInlineInput ?: return
+        if (skydiveInlineTypeOpen == open && (row.visibility == View.VISIBLE) == open) return
+        skydiveInlineTypeOpen = open
+
+        if (open) {
+            skydiveBarPinned = true
+            row.visibility = View.VISIBLE
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            // Ensure bar sits at top when typing so keyboard never covers the inline input
+            if (!dockedAtTop) {
+                dockedAtTop = true
+                lp.y = topRestOffsetPx()
+            }
+            if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
+            refreshSkydiveBarState()
+            inp.post {
+                inp.requestFocus()
+                val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(inp, InputMethodManager.SHOW_IMPLICIT)
+            }
         } else {
-            sub.visibility = View.VISIBLE
-            sub.typeface = if (monospace) Typeface.MONOSPACE else Typeface.DEFAULT
-            crossfadeText(sub, text)
+            runCatching {
+                val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(inp.windowToken, 0)
+            }
+            inp.clearFocus()
+            row.visibility = View.GONE
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
+            refreshSkydiveBarState()
         }
     }
 
-    private fun startDotPulse() {
-        dotAnim?.cancel()
-        val dot = liveDot ?: return
-        if (!isAnimationsEnabled()) {
-            dot.alpha = 1f
-            return
+    private fun toggleSkydiveInlineInput(triggerView: View? = null) {
+        triggerView?.let { AatoHaptics.tick(it) }
+        setSkydiveInlineInputOpen(!skydiveInlineTypeOpen)
+    }
+
+    private fun submitSkydiveInlineText() {
+        val inp = dockInlineInput ?: return
+        val txt = inp.text?.toString()?.trim().orEmpty()
+        if (txt.isEmpty()) return
+        inp.setText("")
+        setSkydiveInlineInputOpen(false)
+
+        val targetChat = activeAskChatId
+            ?: activeRunChatId.takeIf { it.isNotBlank() }
+            ?: AatoApp.instance.chats.activeChatId.value
+        val wasRunning = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
+        if (activeAskPayload != null && activeAskChatId != null) {
+            dismissAskOverlay(immediate = false)
+            AatoAgentService.sendPrompt(
+                context = service,
+                prompt = txt,
+                chatId = targetChat,
+                approveNextAction = true,
+                resumingFromBackground = true,
+            )
+            liveVoiceStatus = "Replied: ${txt.take(36)}"
+        } else {
+            AatoAgentService.sendPrompt(
+                context = service,
+                prompt = txt,
+                chatId = targetChat,
+                resumingFromBackground = true,
+            )
+            liveVoiceStatus = if (wasRunning) "Steered: ${txt.take(36)}" else "Sent: ${txt.take(36)}"
         }
-        dotAnim = ValueAnimator.ofFloat(0.32f, 1.0f).apply {
-            duration = 850L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            addUpdateListener { dot.alpha = it.animatedValue as Float }
-            start()
-        }
+        refreshSkydiveBarState()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachDock() {
         if (dockView != null) {
-            if (dockView?.isAttachedToWindow == true) return
+            if (dockView?.isAttachedToWindow == true) {
+                refreshSkydiveBarState()
+                return
+            }
             dockView = null
         }
-        if (inOwnApp == true || !isActiveSession || isSuspended || onLockscreen) return
+        if (inOwnApp == true || !shouldShowSkydiveBar() || isSuspended || onLockscreen) return
 
         val t = resolveOverlayPalette()
         val sw = screenWidthPx()
         val capsuleW = computeDockCapsuleWidth(sw)
-        val capsuleH = px(52)
+        val topRowH = px(52)
 
         val host = FrameLayout(service).apply {
             clipChildren = false
@@ -1472,24 +1670,39 @@ class AatoOverlayController(
         }
 
         val capsule = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            elevation = 12f * dp
-            setPadding(px(16), 0, px(7), 0)
+            orientation = LinearLayout.VERTICAL
+            elevation = 14f * dp
+            setPadding(px(8), 0, px(8), 0)
             background = GradientDrawable().apply {
-                setColor(t.pillGlass)
+                setColor(skydiveBarSurfaceColor(t))
                 cornerRadius = 26f * dp
                 setStroke(hairlinePx, t.dockRim)
             }
         }
 
-        val dot = View(service).apply {
+        // Top persistent 52dp Skydive strip: [Waveform] [Captions + Status] [Step] [⌨] [Stop/✕]
+        val topRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val wfView = SkydiveWaveformView(service, dp).apply {
+            setActive(active = liveVoiceActive, activeColor = t.emerald, mutedColor = t.muted)
+        }
+        val wfWrap = FrameLayout(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(t.emerald)
+                setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
+                if (liveVoiceActive) setStroke(maxOf(1, (1.0f * dp).toInt()), t.emeraldStroke)
+            }
+            contentDescription = if (liveVoiceActive) "Mute microphone" else "Unmute microphone"
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                toggleSkydiveMicMute(v)
             }
         }
-        capsule.addView(dot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(10) })
+        wfWrap.addView(wfView, FrameLayout.LayoutParams(px(20), px(18), Gravity.CENTER))
+        topRow.addView(wfWrap, LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(10) })
 
         val textCol = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
@@ -1504,21 +1717,15 @@ class AatoOverlayController(
             ellipsize = TextUtils.TruncateAt.END
         }
         val sub = TextView(service).apply {
-            val initSub = when {
-                liveVoiceActive -> liveVoicePartial.ifBlank { liveVoiceStatus }
-                lastCliCommand.isNotBlank() -> lastCliCommand
-                else -> "Tap to steer · Mic for live voice"
-            }
-            text = initSub
+            text = liveVoiceStatus
             setTextColor(if (liveVoiceActive) t.emerald else t.subInk)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = if (!liveVoiceActive && lastCliCommand.isNotBlank()) Typeface.MONOSPACE else Typeface.DEFAULT
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         textCol.addView(title)
         textCol.addView(sub)
-        capsule.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topRow.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val badge = TextView(service).apply {
             text = formatStepCounter()
@@ -1526,64 +1733,136 @@ class AatoOverlayController(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             fontFeatureSettings = "tnum"
-            setPadding(px(6), 0, px(6), 0)
+            setPadding(px(4), 0, px(6), 0)
+            visibility = if (isActiveSession && formatStepCounter().isNotBlank()) View.VISIBLE else View.GONE
         }
-        capsule.addView(badge)
+        topRow.addView(badge)
 
-        val micGlyph = OverlayGlyphView(
+        val kbGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.KEYBOARD, t.ink)
+        val kbBtn = FrameLayout(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.surfaceRaised)
+            }
+            contentDescription = "Type command"
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                toggleSkydiveInlineInput(v)
+            }
+        }
+        kbBtn.addView(kbGlyph, FrameLayout.LayoutParams(px(16), px(16), Gravity.CENTER))
+        topRow.addView(kbBtn, LinearLayout.LayoutParams(px(36), px(36)).apply { marginEnd = px(6) })
+
+        val actionGlyph = OverlayGlyphView(
             service,
-            OverlayGlyphView.Glyph.MIC,
-            if (liveVoiceActive) t.emerald else t.ink,
+            if (isActiveSession) OverlayGlyphView.Glyph.STOP else OverlayGlyphView.Glyph.CLOSE,
+            if (isActiveSession) t.danger else t.ink,
         )
-        val micBtn = FrameLayout(service).apply {
+        val actionBtn = FrameLayout(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
-                if (liveVoiceActive) setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
+                setColor(if (isActiveSession) t.dangerTint else t.surfaceRaised)
             }
-            contentDescription = if (liveVoiceActive) "Stop live voice" else "Start live voice steering"
+            contentDescription = if (isActiveSession) "Stop Aato" else "Close Skydive bar"
             attachPressSpring(0.88f)
             setOnClickListener { v ->
-                toggleLiveVoiceMode(v)
+                if (isActiveSession) {
+                    AatoHaptics.reject(v)
+                    onStopRequested()
+                } else {
+                    AatoHaptics.tick(v)
+                    dismissSkydiveBar(immediate = false)
+                }
             }
         }
-        micBtn.addView(micGlyph, FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER))
-        capsule.addView(micBtn, LinearLayout.LayoutParams(px(36), px(36)).apply { marginEnd = px(6) })
+        actionBtn.addView(actionGlyph, FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER))
+        topRow.addView(actionBtn, LinearLayout.LayoutParams(px(36), px(36)))
 
-        val stopBtn = FrameLayout(service).apply {
+        capsule.addView(topRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, topRowH))
+
+        // Collapsible 1-line inline type row (Skydive instant Voice <-> Type without giant drawer)
+        val inlineRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(2), px(2), px(8))
+            visibility = if (skydiveInlineTypeOpen) View.VISIBLE else View.GONE
+        }
+        val inlineInput = SkydiveInlineEditText(service) {
+            setSkydiveInlineInputOpen(false)
+        }.apply {
+            hint = "Type to act or steer…"
+            setHintTextColor(t.muted)
+            setTextColor(t.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            maxLines = 1
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setPadding(px(13), px(8), px(13), px(8))
+            background = GradientDrawable().apply {
+                setColor(t.surface)
+                cornerRadius = 18f * dp
+                setStroke(hairlinePx, t.surfaceBorder)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_NULL) {
+                    submitSkydiveInlineText()
+                    true
+                } else {
+                    false
+                }
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP) {
+                    submitSkydiveInlineText()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        val inlineSendBtn = FrameLayout(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(t.dangerTint)
+                setColor(t.primary)
             }
-            contentDescription = "Stop Aato"
+            contentDescription = "Send"
             attachPressSpring(0.88f)
             setOnClickListener { v ->
-                AatoHaptics.reject(v)
-                onStopRequested()
+                AatoHaptics.confirm(v)
+                submitSkydiveInlineText()
             }
+            addView(
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.ARROW_UP, t.onPrimary),
+                FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER),
+            )
         }
-        stopBtn.addView(
-            OverlayGlyphView(service, OverlayGlyphView.Glyph.STOP, t.danger),
-            FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
-        )
-        capsule.addView(stopBtn, LinearLayout.LayoutParams(px(36), px(36)))
+        inlineRow.addView(inlineInput, LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(6) })
+        inlineRow.addView(inlineSendBtn, LinearLayout.LayoutParams(px(34), px(34)))
+        capsule.addView(inlineRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        host.addView(capsule, FrameLayout.LayoutParams(capsuleW, capsuleH, Gravity.CENTER))
+        host.addView(
+            capsule,
+            FrameLayout.LayoutParams(capsuleW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
 
         val sh = screenHeightPx()
-        val hostEstH = capsuleH + px(12)
+        val hostEstH = topRowH + px(12)
         val initialY = if (dockedAtTop) topRestOffsetPx() else (sh - bottomRestOffsetPx() - hostEstH)
+        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         val lp = WindowManager.LayoutParams(
             capsuleW + px(16),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            if (skydiveInlineTypeOpen) baseFlags else (baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = initialY
+            if (skydiveInlineTypeOpen) {
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            }
         }
 
         var downRawY = 0f
@@ -1592,7 +1871,7 @@ class AatoOverlayController(
         var crossedMid = false
         var vt: VelocityTracker? = null
 
-        capsule.setOnTouchListener { v, ev ->
+        topRow.setOnTouchListener { v, ev ->
             val curSh = screenHeightPx()
             val topRest = topRestOffsetPx()
             val dockH = host.height.takeIf { it > 0 } ?: hostEstH
@@ -1608,7 +1887,7 @@ class AatoOverlayController(
                     vt?.recycle()
                     vt = VelocityTracker.obtain()
                     addRawMovement(vt, ev)
-                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90L).setInterpolator(expoOut).start()
+                    capsule.animate().scaleX(0.98f).scaleY(0.98f).setDuration(85L).setInterpolator(expoOut).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1633,7 +1912,7 @@ class AatoOverlayController(
                     val vy = vt?.yVelocity ?: 0f
                     vt?.recycle()
                     vt = null
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(expoOut).start()
+                    capsule.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(expoOut).start()
 
                     if (moved) {
                         val flickThreshold = 520f * dp
@@ -1655,6 +1934,7 @@ class AatoOverlayController(
                         )
                     } else {
                         AatoHaptics.tick(v)
+                        if (skydiveInlineTypeOpen) setSkydiveInlineInputOpen(false)
                         openFloatingChatDrawer(activeRunChatId.ifBlank { AatoApp.instance.chats.activeChatId.value })
                     }
                     true
@@ -1667,56 +1947,81 @@ class AatoOverlayController(
             wm.addView(host, lp)
             dockView = host
             dockLp = lp
+            dockCapsule = capsule
             statusTitle = title
             statusSub = sub
             stepBadge = badge
-            liveDot = dot
-            dockMicBtn = micBtn
-            dockMicGlyph = micGlyph
+            dockWaveformWrap = wfWrap
+            dockWaveformView = wfView
+            dockKeyboardBtn = kbBtn
+            dockKeyboardGlyph = kbGlyph
+            dockActionBtn = actionBtn
+            dockActionGlyph = actionGlyph
+            dockInlineRow = inlineRow
+            dockInlineInput = inlineInput
+            refreshSkydiveBarState()
             if (isAnimationsEnabled()) {
                 host.alpha = 0f
                 host.scaleX = 0.94f
                 host.scaleY = 0.94f
-                host.translationY = if (dockedAtTop) -px(20).toFloat() else px(20).toFloat()
+                host.translationY = if (dockedAtTop) -px(18).toFloat() else px(18).toFloat()
                 host.animate()
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
                     .translationY(0f)
-                    .setDuration(200L)
+                    .setDuration(190L)
                     .setInterpolator(expoOut)
                     .start()
+            }
+            if (skydiveInlineTypeOpen) {
+                inlineInput.post {
+                    inlineInput.requestFocus()
+                    val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(inlineInput, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
         }
     }
 
     private fun detachDock(immediate: Boolean = false) {
-        dotAnim?.cancel()
-        dotAnim = null
         snapAnim?.cancel()
         snapAnim = null
+        dockWaveformView?.stopAnimation()
+        dockInlineInput?.let { inp ->
+            runCatching {
+                val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(inp.windowToken, 0)
+            }
+        }
         val dock = dockView ?: return
         dockView = null
         dockLp = null
+        dockCapsule = null
         statusTitle = null
         statusSub = null
         stepBadge = null
-        liveDot = null
-        dockMicBtn = null
-        dockMicGlyph = null
+        dockWaveformWrap = null
+        dockWaveformView = null
+        dockKeyboardBtn = null
+        dockKeyboardGlyph = null
+        dockActionBtn = null
+        dockActionGlyph = null
+        dockInlineRow = null
+        dockInlineInput = null
 
         if (immediate || !isAnimationsEnabled() || !dock.isAttachedToWindow) {
             if (dock.isAttachedToWindow) runCatching { wm.removeViewImmediate(dock) }
             return
         }
-        val slideTarget = if (dockedAtTop) -px(22).toFloat() else px(22).toFloat()
+        val slideTarget = if (dockedAtTop) -px(20).toFloat() else px(20).toFloat()
         dock.animate().cancel()
         dock.animate()
             .alpha(0f)
             .translationY(slideTarget)
             .scaleX(0.95f)
             .scaleY(0.95f)
-            .setDuration(155L)
+            .setDuration(150L)
             .setInterpolator(expoOut)
             .withEndAction {
                 if (dock.isAttachedToWindow) runCatching { wm.removeViewImmediate(dock) }
@@ -2264,9 +2569,9 @@ class AatoOverlayController(
                         inp.setSelection(combined.length)
                         if (AatoApp.instance.prefs.asrAutoSendInComposer && voicePreText.isBlank()) {
                             voiceListening = false
+                            voiceController?.stop()
                             updateDrawerSendButton()
                             val targetChat = drawerSelectedChatId.ifBlank { AatoApp.instance.chats.activeChatId.value }
-                            val isRunningThis = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
                             inp.setText("")
                             AatoAgentService.sendPrompt(
                                 context = service,
@@ -2274,7 +2579,14 @@ class AatoOverlayController(
                                 chatId = targetChat,
                                 resumingFromBackground = true,
                             )
-                            if (!isRunningThis) collapseDrawer(immediate = false)
+                            // Seamless Skydive handoff: collapse drawer & keep mic continuously LIVE over screen!
+                            skydiveBarPinned = true
+                            collapseDrawer(immediate = false)
+                            ui.postDelayed({
+                                if (inOwnApp != true && !isSuspended && !onLockscreen && !inProtectedApp) {
+                                    openSkydiveBar(startVoice = true, focusInlineType = false)
+                                }
+                            }, 220L)
                             return@post
                         }
                     }
@@ -2334,25 +2646,64 @@ class AatoOverlayController(
     }
 
     // -------------------------------------------------------------------------
-    // Hands-Free Live Voice Mode (Continuous VAD / Realtime Streaming Steering)
+    // Skydive Live Voice Session (Unified Bar · Instant Interrupt Steering)
     // -------------------------------------------------------------------------
 
-    fun stopLiveVoiceMode() {
+    @JvmOverloads
+    fun openSkydiveBar(startVoice: Boolean = true, focusInlineType: Boolean = false) {
         runOnMain {
-            stopLiveVoiceModeInternal(immediate = false)
-            if (!isSuspended && !onLockscreen && inOwnApp != true && !isActiveSession && drawerRoot == null) {
-                ensureIdleOrbIfAllowed()
+            if (inOwnApp == true || isSuspended || onLockscreen || inProtectedApp) return@runOnMain
+            skydiveBarPinned = true
+            if (drawerRoot != null) collapseDrawer(immediate = false)
+            detachOrb(immediate = false)
+            dismissCompletionBanner(immediate = true)
+
+            if (startVoice) {
+                startSkydiveMicInternal(showPermissionBannerIfDenied = true)
+            }
+            if (focusInlineType) {
+                skydiveInlineTypeOpen = true
+            }
+            if (dockView == null) {
+                attachDock()
+            } else {
+                refreshSkydiveBarState()
+                if (focusInlineType) setSkydiveInlineInputOpen(true)
             }
         }
+    }
+
+    @JvmOverloads
+    fun dismissSkydiveBar(immediate: Boolean = false) {
+        runOnMain {
+            skydiveBarPinned = false
+            skydiveInlineTypeOpen = false
+            stopLiveVoiceModeInternal(immediate = immediate)
+            if (!isActiveSession) {
+                detachDock(immediate = immediate)
+                if (!isSuspended && !onLockscreen && inOwnApp != true && drawerRoot == null) {
+                    ensureIdleOrbIfAllowed()
+                }
+            } else {
+                refreshSkydiveBarState()
+            }
+        }
+    }
+
+    fun stopLiveVoiceMode() {
+        dismissSkydiveBar(immediate = false)
     }
 
     private fun stopLiveVoiceModeInternal(immediate: Boolean) {
         liveVoiceActive = false
         liveVoicePartial = ""
-        liveVoiceStatus = "Live · listening"
+        liveVoiceStatus = "Mic muted"
         liveVoiceController?.stop()
-        detachLiveVoicePill(immediate = immediate)
-        refreshDockMicVisual()
+        if (!isActiveSession && !skydiveBarPinned && !skydiveInlineTypeOpen) {
+            detachDock(immediate = immediate)
+        } else {
+            refreshSkydiveBarState()
+        }
     }
 
     private fun destroyLiveVoiceController() {
@@ -2370,7 +2721,7 @@ class AatoOverlayController(
                 ui.post {
                     if (!liveVoiceActive) return@post
                     liveVoicePartial = partial
-                    updateLiveVoiceUiTexts()
+                    refreshSkydiveBarState()
                 }
             },
             onFinal = { utterance ->
@@ -2383,38 +2734,29 @@ class AatoOverlayController(
             onRms = { rms ->
                 ui.post {
                     if (!liveVoiceActive) return@post
-                    val s = 1f + rms.coerceIn(0f, 1f) * 0.14f
-                    dockMicBtn?.let {
-                        it.scaleX = s
-                        it.scaleY = s
-                    }
-                    livePillMicBtn?.let {
-                        it.scaleX = s
-                        it.scaleY = s
-                    }
+                    dockWaveformView?.setLevel(rms)
                 }
             },
             onStateChanged = { active ->
                 ui.post {
                     if (!active && liveVoiceActive) {
                         liveVoiceActive = false
-                        detachLiveVoicePill(immediate = false)
-                        refreshDockMicVisual()
-                        if (!isActiveSession && drawerRoot == null) ensureIdleOrbIfAllowed()
+                        dockWaveformView?.setLevel(0f)
+                        refreshSkydiveBarState()
                     } else {
-                        refreshDockMicVisual()
+                        refreshSkydiveBarState()
                     }
                 }
             },
             onError = { errMsg ->
                 ui.post {
-                    val clean = errMsg.ifBlank { "Voice ASR unavailable" }
+                    val clean = errMsg.ifBlank { "Voice unavailable" }
                     liveVoiceActive = false
                     liveVoicePartial = ""
-                    detachLiveVoicePill(immediate = false)
-                    refreshDockMicVisual()
-                    if (isActiveSession) {
-                        updateDockSub(clean, monospace = false)
+                    liveVoiceStatus = clean
+                    dockWaveformView?.setLevel(0f)
+                    if (dockView != null) {
+                        refreshSkydiveBarState()
                     } else {
                         ensureIdleOrbIfAllowed()
                         showCompletionBanner(
@@ -2429,7 +2771,7 @@ class AatoOverlayController(
                 ui.post {
                     if (!liveVoiceActive) return@post
                     liveVoiceStatus = status
-                    updateLiveVoiceUiTexts()
+                    refreshSkydiveBarState()
                 }
             },
         )
@@ -2437,31 +2779,23 @@ class AatoOverlayController(
         return vc
     }
 
-    private fun toggleLiveVoiceMode(triggerView: View? = null) {
-        if (liveVoiceActive) {
-            triggerView?.let { AatoHaptics.tick(it) }
-            stopLiveVoiceMode()
-            return
-        }
+    private fun startSkydiveMicInternal(showPermissionBannerIfDenied: Boolean): Boolean {
+        if (liveVoiceActive) return true
         val granted = ContextCompat.checkSelfPermission(
             service,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
-            triggerView?.let { AatoHaptics.reject(it) }
-            if (drawerRoot != null) {
-                showDrawerTransientHint("Enable mic in Aato", openAppOnTap = true)
-            } else {
-                showCompletionBanner(
-                    AatoApp.instance.chats.activeChatId.value,
-                    "Mic permission needed",
-                    "Open Aato → Settings → Voice & ASR to grant microphone access.",
-                )
+            liveVoiceActive = false
+            liveVoiceStatus = "Mic permission needed · tap ⌨"
+            if (showPermissionBannerIfDenied) {
+                // Keep bar open with inline typing immediately usable instead of dead-ending!
+                skydiveInlineTypeOpen = true
             }
-            return
+            refreshSkydiveBarState()
+            return false
         }
 
-        // Stop single-shot drawer voice if active
         if (voiceListening) {
             voiceController?.stop()
             voiceListening = false
@@ -2469,26 +2803,35 @@ class AatoOverlayController(
 
         val started = ensureLiveVoiceController().start()
         if (!started) {
-            triggerView?.let { AatoHaptics.reject(it) }
-            return
+            liveVoiceActive = false
+            refreshSkydiveBarState()
+            return false
         }
 
-        triggerView?.let { AatoHaptics.confirm(it) }
         liveVoiceActive = true
         liveVoicePartial = ""
         liveVoiceStatus = "Live · ${AsrClient.engineDisplayName(AatoApp.instance.prefs.asrEngine)}"
+        refreshSkydiveBarState()
+        return true
+    }
 
-        if (drawerRoot != null) {
-            collapseDrawer(immediate = false)
+    private fun toggleSkydiveMicMute(triggerView: View? = null) {
+        if (liveVoiceActive) {
+            triggerView?.let { AatoHaptics.tick(it) }
+            liveVoiceActive = false
+            liveVoicePartial = ""
+            liveVoiceStatus = "Mic muted"
+            liveVoiceController?.stop()
+            dockWaveformView?.setLevel(0f)
+            refreshSkydiveBarState()
+            return
         }
-        detachOrb(immediate = false)
-        dismissCompletionBanner(immediate = true)
-
-        if (isActiveSession) {
-            refreshDockMicVisual()
-            updateLiveVoiceUiTexts()
+        val started = startSkydiveMicInternal(showPermissionBannerIfDenied = true)
+        if (started) {
+            triggerView?.let { AatoHaptics.confirm(it) }
         } else {
-            attachLiveVoicePill()
+            triggerView?.let { AatoHaptics.reject(it) }
+            if (skydiveInlineTypeOpen) setSkydiveInlineInputOpen(true)
         }
     }
 
@@ -2498,8 +2841,8 @@ class AatoOverlayController(
 
         if (UtteranceFilter.isQuickStopCommand(text)) {
             onStopRequested()
-            liveVoiceStatus = "Stopped · still listening"
-            updateLiveVoiceUiTexts()
+            liveVoiceStatus = "Stopped · listening"
+            refreshSkydiveBarState()
             return
         }
 
@@ -2517,7 +2860,7 @@ class AatoOverlayController(
                 resumingFromBackground = true,
             )
             liveVoiceStatus = "Replied: ${text.take(36)}"
-            updateLiveVoiceUiTexts()
+            refreshSkydiveBarState()
             return
         }
 
@@ -2529,302 +2872,7 @@ class AatoOverlayController(
             resumingFromBackground = true,
         )
         liveVoiceStatus = if (wasRunning) "Steered: ${text.take(36)}" else "Sent: ${text.take(36)}"
-        updateLiveVoiceUiTexts()
-    }
-
-    private fun refreshDockMicVisual() {
-        val btn = dockMicBtn ?: return
-        val glyph = dockMicGlyph ?: return
-        val t = resolveOverlayPalette()
-        (btn.background as? GradientDrawable)?.apply {
-            setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
-            if (liveVoiceActive) {
-                setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
-            } else {
-                setStroke(0, 0)
-            }
-        }
-        glyph.setGlyph(OverlayGlyphView.Glyph.MIC, if (liveVoiceActive) t.emerald else t.ink)
-        btn.contentDescription = if (liveVoiceActive) "Stop live voice" else "Start live voice steering"
-        if (!liveVoiceActive) {
-            btn.scaleX = 1f
-            btn.scaleY = 1f
-            val subText = lastCliCommand.ifBlank { "Tap to steer · Mic for live voice" }
-            statusSub?.setTextColor(t.subInk)
-            updateDockSub(subText, monospace = lastCliCommand.isNotBlank())
-        } else {
-            statusSub?.setTextColor(t.emerald)
-            updateLiveVoiceUiTexts()
-        }
-    }
-
-    private fun updateLiveVoiceUiTexts() {
-        val t = resolveOverlayPalette()
-        val display = if (liveVoicePartial.isNotBlank()) "“$liveVoicePartial”" else liveVoiceStatus
-        if (isActiveSession) {
-            statusSub?.setTextColor(t.emerald)
-            updateDockSub(display, monospace = false)
-        }
-        livePillTitle?.text = if (liveVoicePartial.isNotBlank()) {
-            "“$liveVoicePartial”"
-        } else {
-            "Live voice · speak to act"
-        }
-        livePillSub?.text = liveVoiceStatus
-    }
-
-    private fun startLivePillDotPulse() {
-        livePillDotAnim?.cancel()
-        val dot = livePillDot ?: return
-        if (!isAnimationsEnabled()) {
-            dot.alpha = 1f
-            return
-        }
-        livePillDotAnim = ValueAnimator.ofFloat(0.32f, 1.0f).apply {
-            duration = 820L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            addUpdateListener { dot.alpha = it.animatedValue as Float }
-            start()
-        }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachLiveVoicePill() {
-        if (livePillView != null) {
-            if (livePillView?.isAttachedToWindow == true) {
-                updateLiveVoiceUiTexts()
-                return
-            }
-            livePillView = null
-        }
-        if (inOwnApp == true || isActiveSession || !liveVoiceActive || isSuspended || onLockscreen) return
-
-        val t = resolveOverlayPalette()
-        val sw = screenWidthPx()
-        val capsuleW = computeDockCapsuleWidth(sw)
-        val capsuleH = px(52)
-
-        val host = FrameLayout(service).apply {
-            clipChildren = false
-            clipToPadding = false
-            setPadding(px(8), px(4), px(8), px(8))
-        }
-
-        val capsule = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            elevation = 12f * dp
-            setPadding(px(14), 0, px(7), 0)
-            background = GradientDrawable().apply {
-                setColor(t.pillGlass)
-                cornerRadius = 26f * dp
-                setStroke(maxOf(hairlinePx, (1.1f * dp).toInt()), t.emeraldStroke)
-            }
-        }
-
-        val micBadge = FrameLayout(service).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(t.emeraldTint)
-                setStroke(maxOf(1, (1.0f * dp).toInt()), t.emerald)
-            }
-            addView(
-                OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, t.emerald),
-                FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
-            )
-        }
-        capsule.addView(micBadge, LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(10) })
-
-        val dot = View(service).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(t.emerald)
-            }
-        }
-        capsule.addView(dot, LinearLayout.LayoutParams(px(6), px(6)).apply { marginEnd = px(8) })
-
-        val textCol = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(service).apply {
-            text = if (liveVoicePartial.isNotBlank()) "“$liveVoicePartial”" else "Live voice · speak to act"
-            setTextColor(t.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val sub = TextView(service).apply {
-            text = liveVoiceStatus
-            setTextColor(t.emerald)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        textCol.addView(title)
-        textCol.addView(sub)
-        capsule.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val closeBtn = FrameLayout(service).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(t.surfaceRaised)
-            }
-            contentDescription = "Stop live voice"
-            attachPressSpring(0.88f)
-            setOnClickListener { v ->
-                AatoHaptics.tick(v)
-                stopLiveVoiceMode()
-            }
-        }
-        closeBtn.addView(
-            OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, t.ink),
-            FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER),
-        )
-        capsule.addView(closeBtn, LinearLayout.LayoutParams(px(36), px(36)).apply { marginStart = px(6) })
-
-        host.addView(capsule, FrameLayout.LayoutParams(capsuleW, capsuleH, Gravity.CENTER))
-
-        val sh = screenHeightPx()
-        val hostEstH = capsuleH + px(12)
-        val initialY = if (dockedAtTop) topRestOffsetPx() else (sh - bottomRestOffsetPx() - hostEstH)
-        val lp = WindowManager.LayoutParams(
-            capsuleW + px(16),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = initialY
-        }
-
-        var downRawY = 0f
-        var startLpY = 0
-        var moved = false
-        var vt: VelocityTracker? = null
-        capsule.setOnTouchListener { v, ev ->
-            val curSh = screenHeightPx()
-            val topRest = topRestOffsetPx()
-            val pillH = host.height.takeIf { it > 0 } ?: hostEstH
-            val botRest = (curSh - bottomRestOffsetPx() - pillH).coerceAtLeast(topRest)
-            val midY = (topRest + botRest) / 2
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    livePillSnapAnim?.cancel()
-                    downRawY = ev.rawY
-                    startLpY = lp.y
-                    moved = false
-                    vt?.recycle()
-                    vt = VelocityTracker.obtain()
-                    addRawMovement(vt, ev)
-                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90L).setInterpolator(expoOut).start()
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    addRawMovement(vt, ev)
-                    val dy = ev.rawY - downRawY
-                    if (!moved && abs(dy) > px(10)) moved = true
-                    if (moved) {
-                        lp.y = (startLpY + dy.toInt()).coerceIn(topRest, botRest)
-                        if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    addRawMovement(vt, ev)
-                    vt?.computeCurrentVelocity(1000)
-                    val vy = vt?.yVelocity ?: 0f
-                    vt?.recycle()
-                    vt = null
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(expoOut).start()
-                    if (moved) {
-                        val flickThreshold = 520f * dp
-                        dockedAtTop = when {
-                            vy < -flickThreshold -> true
-                            vy > flickThreshold -> false
-                            else -> lp.y < midY
-                        }
-                        val targetY = if (dockedAtTop) topRest else botRest
-                        livePillSnapAnim?.cancel()
-                        livePillSnapAnim = animateSpring(
-                            from = lp.y.toFloat(),
-                            to = targetY.toFloat(),
-                            initialVelPxPerSec = vy,
-                            onUpdate = { y ->
-                                lp.y = y.toInt()
-                                if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
-                            },
-                        )
-                    } else {
-                        AatoHaptics.tick(v)
-                        openFloatingChatDrawer(AatoApp.instance.chats.activeChatId.value)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-
-        runCatching {
-            wm.addView(host, lp)
-            livePillView = host
-            livePillLp = lp
-            livePillTitle = title
-            livePillSub = sub
-            livePillDot = dot
-            livePillMicBtn = micBadge
-            startLivePillDotPulse()
-            if (isAnimationsEnabled()) {
-                host.alpha = 0f
-                host.scaleX = 0.94f
-                host.scaleY = 0.94f
-                host.translationY = if (dockedAtTop) -px(18).toFloat() else px(18).toFloat()
-                host.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(200L)
-                    .setInterpolator(expoOut)
-                    .start()
-            }
-        }
-    }
-
-    private fun detachLiveVoicePill(immediate: Boolean = false) {
-        livePillDotAnim?.cancel()
-        livePillDotAnim = null
-        livePillSnapAnim?.cancel()
-        livePillSnapAnim = null
-        val pill = livePillView ?: return
-        livePillView = null
-        livePillLp = null
-        livePillTitle = null
-        livePillSub = null
-        livePillDot = null
-        livePillMicBtn = null
-        if (immediate || !isAnimationsEnabled() || !pill.isAttachedToWindow) {
-            if (pill.isAttachedToWindow) runCatching { wm.removeViewImmediate(pill) }
-            return
-        }
-        val slideTarget = if (dockedAtTop) -px(18).toFloat() else px(18).toFloat()
-        pill.animate().cancel()
-        pill.animate()
-            .alpha(0f)
-            .translationY(slideTarget)
-            .scaleX(0.95f)
-            .scaleY(0.95f)
-            .setDuration(145L)
-            .setInterpolator(expoOut)
-            .withEndAction {
-                if (pill.isAttachedToWindow) runCatching { wm.removeViewImmediate(pill) }
-            }
-            .start()
+        refreshSkydiveBarState()
     }
 
     private fun destroyVoiceController() {
@@ -3133,24 +3181,6 @@ class AatoOverlayController(
             }
             tabScroll.addView(tabs)
             topRow.addView(tabScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
-
-            val liveVoiceBtn = FrameLayout(service).apply {
-                contentDescription = if (liveVoiceActive) "Stop hands-free live voice" else "Start hands-free live voice"
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
-                    if (liveVoiceActive) setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
-                }
-                addView(
-                    OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, if (liveVoiceActive) t.emerald else t.ink),
-                    FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER),
-                )
-                attachPressSpring(0.90f)
-                setOnClickListener { v ->
-                    toggleLiveVoiceMode(v)
-                }
-            }
-            topRow.addView(liveVoiceBtn, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(6) })
 
             val newChatBtn = FrameLayout(service).apply {
                 contentDescription = "New chat"
@@ -4083,8 +4113,12 @@ class AatoOverlayController(
         drawerImeAnimating = false
 
         val restoreOrbIfNeeded = {
-            if (!isSuspended && inOwnApp != true && !isActiveSession) {
-                if (liveVoiceActive) attachLiveVoicePill() else ensureIdleOrbIfAllowed()
+            if (!isSuspended && inOwnApp != true && !onLockscreen) {
+                if (shouldShowSkydiveBar()) {
+                    if (dockView == null) attachDock() else refreshSkydiveBarState()
+                } else {
+                    ensureIdleOrbIfAllowed()
+                }
             }
         }
 
@@ -4532,6 +4566,7 @@ class AatoOverlayController(
             COPY,
             MINIMIZE,
             SHIELD,
+            KEYBOARD,
         }
 
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -4651,8 +4686,131 @@ class AatoOverlayController(
                     path.close()
                     canvas.drawPath(path, strokePaint)
                 }
+                Glyph.KEYBOARD -> {
+                    rect.set(2.5f * s, 5.5f * s, 21.5f * s, 18.5f * s)
+                    canvas.drawRoundRect(rect, 2.5f * s, 2.5f * s, strokePaint)
+                    // Minimal top & mid key dots + spacebar
+                    val r = 0.9f * s
+                    canvas.drawCircle(6.5f * s, 9.5f * s, r, fillPaint)
+                    canvas.drawCircle(10.2f * s, 9.5f * s, r, fillPaint)
+                    canvas.drawCircle(13.8f * s, 9.5f * s, r, fillPaint)
+                    canvas.drawCircle(17.5f * s, 9.5f * s, r, fillPaint)
+                    canvas.drawLine(8f * s, 14.5f * s, 16f * s, 14.5f * s, strokePaint)
+                }
             }
             canvas.restore()
+        }
+    }
+
+    /**
+     * Zero-allocation 5-bar Skydive live audio waveform driven by real-time mic RMS with subtle
+     * organic idle breathing when listening and compact static bars when muted.
+     */
+    private class SkydiveWaveformView(
+        context: Context,
+        private val dp: Float,
+    ) : View(context) {
+        private var isActive = false
+        private var targetLevel = 0f
+        private var smoothLevel = 0f
+        private var phase = 0f
+        private val barWeights = floatArrayOf(0.56f, 0.86f, 1.0f, 0.84f, 0.58f)
+        private val barOffsets = floatArrayOf(0.0f, 1.15f, 2.3f, 3.45f, 4.6f)
+        private val rect = RectF()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF10B981.toInt()
+        }
+        private var activeColor = 0xFF10B981.toInt()
+        private var mutedColor = 0xFF6B7280.toInt()
+        private var animator: ValueAnimator? = null
+
+        fun setActive(active: Boolean, activeColor: Int, mutedColor: Int) {
+            this.activeColor = activeColor
+            this.mutedColor = mutedColor
+            val changed = this.isActive != active
+            this.isActive = active
+            paint.color = if (active) activeColor else mutedColor
+            if (active) {
+                if (animator == null) {
+                    animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 1_000L
+                        repeatCount = ValueAnimator.INFINITE
+                        addUpdateListener {
+                            phase += 0.14f
+                            if (phase > 628f) phase -= 628f
+                            smoothLevel += (targetLevel - smoothLevel) * 0.28f
+                            targetLevel *= 0.92f
+                            invalidate()
+                        }
+                        start()
+                    }
+                }
+            } else {
+                stopAnimation()
+                targetLevel = 0f
+                smoothLevel = 0f
+                invalidate()
+            }
+            if (changed) invalidate()
+        }
+
+        fun setLevel(rms: Float) {
+            val clamped = rms.coerceIn(0f, 1f)
+            if (clamped > targetLevel) {
+                targetLevel = clamped
+            } else {
+                targetLevel = targetLevel * 0.72f + clamped * 0.28f
+            }
+        }
+
+        fun stopAnimation() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            stopAnimation()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val count = 5
+            val barW = (2.4f * dp).coerceAtMost(w / (count * 2f))
+            val gap = (w - barW * count) / (count - 1).coerceAtLeast(1)
+            val radius = barW * 0.5f
+            val cy = h * 0.5f
+
+            for (i in 0 until count) {
+                val frac = if (isActive) {
+                    val breathe = 0.24f + 0.12f * ((sin((phase + barOffsets[i]).toDouble()).toFloat() + 1f) * 0.5f)
+                    val reactive = smoothLevel * barWeights[i] * 0.78f
+                    (breathe + reactive).coerceIn(0.22f, 1.0f)
+                } else {
+                    0.26f + (barWeights[i] - 0.56f) * 0.24f
+                }
+                val barH = (h * frac).coerceAtLeast(barW)
+                val x = i * (barW + gap)
+                rect.set(x, cy - barH * 0.5f, x + barW, cy + barH * 0.5f)
+                canvas.drawRoundRect(rect, radius, radius, paint)
+            }
+        }
+    }
+
+    /** Inline single-line EditText that intercepts Back key pre-IME to cleanly collapse inline typing. */
+    private class SkydiveInlineEditText(
+        context: Context,
+        private val onBackPressed: () -> Unit,
+    ) : EditText(context) {
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP) {
+                onBackPressed()
+                return true
+            }
+            return super.onKeyPreIme(keyCode, event)
         }
     }
 }
