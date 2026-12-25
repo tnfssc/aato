@@ -35,11 +35,12 @@
 
 Most mobile AI apps trap you inside a chat box. **Aato** lives across your phone as a calm, native OS companion:
 
-- **Real UI Navigation** — Inspects on-screen apps via Accessibility, sees screenshots when vision helps, taps/scrolls/types, shows subtle post-gesture Emerald touch ripples, and yields the screen immediately whenever you need to take over.
-- **Stay-in-App Takeover & Floating Drawer** — When an app asks for a password, OTP, or confirmation, Aato floats a compact Takeover Island right over that app so you never lose context. Tap the floating orb from any app to open a frosted multi-chat drawer.
+- **Live Voice Chat & Floating Answer Cards** — Always-open top Voice Bar with animated 5-bar waveform, bundled neural **Silero VAD**, downloadable on-device **Moonshine Base EN** & **NVIDIA Parakeet TDT 0.6B** (or OpenAI Realtime / Groq Whisper Turbo / Deepgram Nova-3), instant mid-action voice steering, and scrollable floating Obsidian Markdown Answer Cards over any app.
+- **Real UI Navigation & Banking Shield** — Inspects on-screen apps via Accessibility, sees screenshots when vision helps, taps/scrolls/types, shows subtle post-gesture Emerald touch ripples, auto-hides overlays over banking/UPI apps, supports On-Demand Screen Control, and yields the screen immediately whenever you need to take over.
+- **Stay-in-App Takeover & Floating Drawer** — When an app asks for a password, OTP, or confirmation, Aato floats a compact Takeover Island right over that app so you never lose context. Tap the floating orb from any app to open a frosted multi-chat drawer with 1-tap Voice Chat.
 - **Opt-In Personal Context** — Optionally connect your Notification Ledger (bank debits, bookings, deliveries), Calendar, Contacts, and SMS — all queried locally via Aato's sandboxed `/system/bin/sh` (`toybox`) pipeline over `/memory/`.
 - **Proactive Brain & Routines** — Persistent Markdown memory (`/memory/values.md`, reusable app skills, notes) plus notification-triggered and scheduled routines (`Auto Expense Logger`, `Delivery & Flight Tracker`, `Morning Brief`).
-- **Embedded MCP Server (Remote Control)** — Expose all 17 Aato tools (`phone_snapshot`, `phone_screenshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_open_app`, `phone_shell`, `phone_notifications`, `phone_data`, `memory_*`, `phone_ask_user`) over **Streamable HTTP** (`POST /mcp`) so Claude Code, Codex CLI, Cursor, OpenCode, or T3 Code on your laptop/VPS can drive your phone over **Tailscale**, **Wi-Fi (LAN)**, **USB/ADB**, or a **1-tap Public HTTPS Tunnel** — protected by Bearer auth and the Volume-Down hardware kill switch.
+- **Single-CLI Embedded MCP Server (Remote Control)** — Expose one unified `cli` tool taking a single `command` string (`phone ...`, `data ...`, `ask ...`, `/memory/` pipes, plus native PNG screenshot image blocks) over **Streamable HTTP** (`POST /mcp`) so Claude Code, Codex CLI, Cursor, OpenCode, or T3 Code on your laptop/VPS can drive your phone over **Tailscale**, **Wi-Fi (LAN)**, **USB/ADB**, or a **1-tap Public HTTPS Tunnel** — protected by Bearer auth, per-capability toggles, and the Volume-Down hardware kill switch.
 - **BYOK, 7 Providers, Real SSE Streaming** — OpenCode Go, OpenCode Zen, OpenRouter, OpenAI, Anthropic, Gemini, or any custom endpoint (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Gemini `streamGenerateContent`). Zero telemetry. API keys encrypted in Android Keystore.
 
 <p align="center">
@@ -50,7 +51,7 @@ Most mobile AI apps trap you inside a chat box. **Aato** lives across your phone
 
 ## Remote Control via MCP
 
-Enable **Settings → Remote Control (MCP)** to expose Aato's on-device tools to any MCP client:
+Enable **Settings → Remote Control (MCP)** to expose Aato's unified `cli` tool (`phone ...`, `data ...`, `ask ...`, `/memory/` pipes) to any MCP client:
 
 ```json
 {

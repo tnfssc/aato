@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Aato — On-device Android agent</title>
-  <meta name="description" content="An open-source, on-device Android autonomous agent. Bring your own LLM key, navigate any app, run Unix shell over /memory, expose 17 tools via built-in MCP, and stay in control with ask() approvals and a Volume-Down kill switch." />
+  <meta name="description" content="An open-source, on-device Android autonomous agent. Live hands-free Voice Chat (Moonshine / Parakeet + Silero VAD), floating Markdown Answer Cards, real app control, Unix shell over /memory, single-CLI MCP server, ask() approvals, and a Volume-Down kill switch." />
   <link rel="canonical" href="https://aato.sharath.page/" />
   <meta property="og:title" content="Aato — On-device Android agent" />
-  <meta property="og:description" content="Your phone, on autopilot. Open-source Android 15+ autonomous agent with BYO LLM key, Accessibility screen control, built-in MCP server, and hardware kill switch." />
+  <meta property="og:description" content="Your phone, on autopilot. Open-source Android 15+ autonomous agent with on-device Live Voice Chat, floating Answer Cards, Accessibility screen control, single-CLI MCP server, and hardware kill switch." />
   <meta property="og:url" content="https://aato.sharath.page/" />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="https://aato.sharath.page/poster.jpg" />
@@ -156,10 +156,28 @@
     }
     .pulse-live { animation: pulseDot 1.6s ease-in-out infinite; }
 
+    @keyframes voiceBar {
+      0%, 100% { transform: scaleY(0.38); }
+      50% { transform: scaleY(1); }
+    }
+    .sim-vbar {
+      width: 2.5px;
+      height: 15px;
+      border-radius: 9999px;
+      background: #04160f;
+      transform-origin: center;
+      animation: voiceBar 0.85s ease-in-out infinite;
+    }
+    .sim-vbar:nth-child(2) { animation-delay: 0.14s; }
+    .sim-vbar:nth-child(3) { animation-delay: 0.28s; }
+    .sim-vbar:nth-child(4) { animation-delay: 0.42s; }
+    .sim-vbar:nth-child(5) { animation-delay: 0.56s; }
+    .sim-vbar.paused { animation: none; transform: scaleY(0.32); }
+
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
       .spring-transform, .autoplay-dot { transition: none !important; }
-      .pulse-live { animation: none !important; }
+      .pulse-live, .sim-vbar { animation: none !important; }
     }
   </style>
 </head>
@@ -210,7 +228,7 @@
         </h1>
 
         <p class="mt-6 max-w-[44ch] text-[1.0625rem] leading-[1.65] text-[#4b515e]">
-          An open-source, on-device Android autonomous agent. Bring your own LLM key to navigate your apps, read opt-in Calendar, SMS &amp; alerts, run Unix pipelines over <span class="font-code text-[0.9em]">/memory</span>, or expose 17 phone tools over built-in MCP.
+          An open-source, on-device Android autonomous agent. Talk hands-free with on-device <span class="font-medium text-base-content">Live Voice Chat</span> &amp; floating Answer Cards, drive any app, run Unix pipelines over <span class="font-code text-[0.9em]">/memory</span>, or control your phone via a single-CLI MCP server.
         </p>
 
         <div class="mt-8 flex flex-wrap items-center gap-3">
@@ -247,7 +265,7 @@
       <!-- Right: Live Interactive Aato Phone Simulator -->
       <div class="flex flex-col items-center lg:col-span-6 lg:items-end">
         <div id="phone-demo-root" class="flex flex-col items-center">
-          <div class="phone-chassis relative w-[316px] rounded-[48px] p-[10px] select-none sm:w-[334px]">
+          <div class="phone-chassis relative w-[332px] rounded-[48px] p-[10px] select-none sm:w-[360px]">
             <!-- Power button -->
             <span aria-hidden="true" class="absolute -right-[2px] top-[124px] h-12 w-[3px] rounded-r bg-[#2b2d34]"></span>
             <!-- Interactive Hardware Volume-Down Kill Switch! -->
@@ -309,18 +327,84 @@
                 <!-- Quick Prompt Suggestions + Floating Glass Composer -->
                 <div class="absolute inset-x-0 bottom-0 z-20 px-3 pb-4 pt-3" style="background: linear-gradient(180deg, rgba(9,9,13,0) 0%, rgba(9,9,13,0.95) 36%, #09090d 100%);">
                   <div id="prompt-chips" class="sim-scroll mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+                    <button type="button" data-preset="voice" class="shrink-0 rounded-full border border-[#34d399]/35 bg-[#10b981]/15 px-2.5 py-1 text-[10.5px] font-medium text-[#6ee7b7] hover:border-[#34d399]/70 hover:text-white">Live Voice</button>
                     <button type="button" data-preset="goa" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-[#34d399]/50 hover:text-white">Split Goa bills</button>
-                    <button type="button" data-preset="flight" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-[#fbbf24]/50 hover:text-white">Check flight</button>
-                    <button type="button" data-preset="mcp" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-white/30 hover:text-white">Start MCP</button>
+                    <button type="button" data-preset="mcp" class="shrink-0 rounded-full border border-white/10 bg-[#16171f] px-2.5 py-1 text-[10.5px] font-medium text-white/85 hover:border-white/30 hover:text-white">MCP CLI</button>
                   </div>
-                  <form id="sim-composer-form" class="obsidian-glass flex h-[44px] items-center gap-2 rounded-full pr-1.5 pl-3.5">
+                  <form id="sim-composer-form" class="obsidian-glass flex h-[44px] items-center gap-1.5 rounded-full pr-1.5 pl-3.5">
                     <input id="sim-composer-input" type="text" autocomplete="off" placeholder="Ask Aato to use your phone…"
                            class="min-w-0 flex-1 appearance-none border-0 bg-transparent text-[12px] text-white placeholder-white/40 shadow-none outline-none focus:border-0 focus:outline-none focus:ring-0" style="border:0;outline:none;box-shadow:none;" />
+                    <button type="button" id="sim-voice-btn" aria-label="Start Live Voice Chat" title="Start Live Voice Chat"
+                            class="flex h-8 w-8 shrink-0 items-center justify-center gap-[2px] rounded-full bg-[#10b981] text-[#04160f] shadow-[0_0_14px_rgba(16,185,129,0.45)] transition-transform active:scale-95">
+                      <span class="h-2 w-[2px] rounded-full bg-[#04160f]"></span>
+                      <span class="h-3.5 w-[2px] rounded-full bg-[#04160f]"></span>
+                      <span class="h-2.5 w-[2px] rounded-full bg-[#04160f]"></span>
+                      <span class="h-3.5 w-[2px] rounded-full bg-[#04160f]"></span>
+                      <span class="h-2 w-[2px] rounded-full bg-[#04160f]"></span>
+                    </button>
                     <button type="submit" id="sim-send-btn" aria-label="Send prompt"
                             class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#09090d] transition-transform active:scale-95">
                       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
                     </button>
                   </form>
+                </div>
+              </div>
+
+              <!-- VIEW C (v1.7): Live Voice Chat Bar + Floating Markdown Answer Card over Gmail -->
+              <div id="view-voice" class="spring-transform pointer-events-none absolute inset-0 z-26 flex flex-col bg-[#0d0f15] px-3.5 pt-11 pb-6 opacity-0">
+                <!-- Always-open top-floating Live Voice Bar -->
+                <div class="relative z-20 flex items-center gap-2 rounded-[20px] border border-[#34d399]/45 bg-[#10121a]/95 p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65),0_0_20px_rgba(16,185,129,0.2)]">
+                  <button type="button" id="voice-mute-btn" title="Tap to mute or unmute microphone" aria-label="Toggle voice mute"
+                          class="flex h-9 w-9 shrink-0 items-center justify-center gap-[2px] rounded-full bg-[#10b981] shadow-[0_0_14px_rgba(16,185,129,0.5)]">
+                    <span class="sim-vbar"></span>
+                    <span class="sim-vbar"></span>
+                    <span class="sim-vbar"></span>
+                    <span class="sim-vbar"></span>
+                    <span class="sim-vbar"></span>
+                  </button>
+                  <div class="min-w-0 flex-1">
+                    <div id="voice-meta-line" class="truncate font-code text-[10px] font-semibold tracking-wider text-[#34d399] uppercase">● LISTENING · MOONSHINE</div>
+                    <div id="voice-live-caption" class="truncate text-[13px] font-semibold text-white">“Open Gmail · Goa flight”</div>
+                  </div>
+                  <button type="button" id="voice-stop-btn" title="End Live Voice Chat" aria-label="End Live Voice Chat"
+                          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#f87171]/40 bg-[#ef4444]/20 hover:bg-[#ef4444]/35">
+                    <span class="h-2.5 w-2.5 rounded-[2px] bg-[#f87171]"></span>
+                  </button>
+                </div>
+
+                <!-- Floating Obsidian Markdown Answer Card -->
+                <div id="sim-answer-card" class="spring-transform relative z-15 mt-2.5 rounded-2xl border border-white/14 bg-[#141620]/96 p-3.5 shadow-[0_18px_40px_rgba(0,0,0,0.75)] opacity-0" style="transform: translate3d(0, -14px, 0);">
+                  <div class="flex items-center justify-between border-b border-white/8 pb-2">
+                    <span class="flex items-center gap-1.5 font-code text-[9.5px] font-semibold tracking-wider text-[#34d399] uppercase">
+                      <span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>Aato Answer
+                    </span>
+                    <button type="button" id="btn-dismiss-answer" aria-label="Dismiss answer card"
+                            class="flex h-5 w-5 items-center justify-center rounded-full bg-white/8 text-[10px] text-white/70 hover:bg-white/15">✕</button>
+                  </div>
+                  <div class="mt-2 font-display text-[17px] font-semibold text-white">Goa Flight &amp; Schedule</div>
+                  <div class="mt-2 space-y-2 text-[12px] leading-snug text-white/80">
+                    <div><span class="font-code text-[#34d399]">08:15</span> <b class="text-white">IndiGo 6E-412</b> · Gate 14 (check-in open)</div>
+                    <div><span class="font-code text-[#fbbf24]">14:00</span> <b class="text-white">Beach House</b> · ₹7,350 (₹2,450 ea)</div>
+                    <div><span class="font-code text-[#34d399]">19:30</span> <b class="text-white">Dinner</b> w/ Rohan &amp; Meera</div>
+                  </div>
+                  <div class="mt-2.5 font-code text-[10px] text-[#34d399]/85">Mic stays live — keep speaking next step</div>
+                </div>
+
+                <!-- Simulated Gmail Inbox underneath -->
+                <div id="sim-gmail-list" class="mt-3 space-y-2 transition-opacity">
+                  <div class="flex h-8 items-center justify-between rounded-full border border-white/8 bg-[#171923] px-3 text-[11px] text-white/50">
+                    <span>Search in mail</span>
+                    <span class="flex h-5 w-5 items-center justify-center rounded-full bg-[#10b981] text-[9.5px] font-bold text-[#04160f]">S</span>
+                  </div>
+                  <div id="sim-mail-indigo" class="rounded-xl border border-white/8 bg-[#141620] p-2.5 text-[11px] transition-colors">
+                    <div class="flex justify-between font-semibold text-white"><span>IndiGo Airlines</span><span class="font-code text-[9.5px] text-[#34d399]">09:12</span></div>
+                    <div class="mt-0.5 text-white/75">Web check-in open · 6E-412</div>
+                    <div class="text-[10px] text-white/45">BLR → GOI departs tomorrow 08:15 · Gate 14</div>
+                  </div>
+                  <div class="rounded-xl border border-white/6 bg-[#141620] p-2.5 text-[11px]">
+                    <div class="flex justify-between font-semibold text-white/90"><span>Beach House Goa</span><span class="font-code text-[9.5px] text-white/40">Yesterday</span></div>
+                    <div class="mt-0.5 text-white/70">Booking confirmed · ₹7,350</div>
+                  </div>
                 </div>
               </div>
 
@@ -403,7 +487,7 @@
                     </button>
                     <button type="button" data-thread="mcp" class="flex w-full flex-col rounded-xl border border-white/6 bg-[#14151c] px-3 py-2.5 text-left hover:bg-white/8">
                       <span class="font-medium text-white/90">Laptop MCP Session</span>
-                      <span class="text-[10px] text-white/45">Tailscale · 17 tools</span>
+                      <span class="text-[10px] text-white/45">Tailscale · 1 CLI tool</span>
                     </button>
                   </div>
                   <div class="mt-auto text-[10.5px] text-white/40">Swipe right from anywhere on screen to open Chats.</div>
@@ -450,7 +534,7 @@
                     <div class="flex items-center justify-between">
                       <div>
                         <div class="text-[12.5px] font-semibold text-white">Remote Control (MCP)</div>
-                        <div id="mcp-status-sub" class="font-code text-[10px] text-[#34d399]">● Live · 17 tools · Bearer Auth</div>
+                        <div id="mcp-status-sub" class="font-code text-[10px] text-[#34d399]">● Live · 1 CLI tool · Bearer Auth</div>
                       </div>
                       <button type="button" id="toggle-mcp-btn" class="flex h-6 w-11 items-center rounded-full bg-[#10b981] p-0.5 transition-colors">
                         <span id="toggle-mcp-knob" class="h-5 w-5 translate-x-5 rounded-full bg-[#09090d] transition-transform"></span>
@@ -461,7 +545,7 @@
                       <div class="flex justify-between py-1.5"><span class="text-white/55">HTTPS Tunnel</span><span id="tunnel-url-text" class="text-[#fbbf24]">aato.loca.lt/mcp</span></div>
                     </div>
                     <button type="button" id="btn-ping-mcp" class="mt-2.5 h-8 w-full rounded-xl border border-white/10 bg-white/6 font-code text-[10.5px] font-medium text-white hover:bg-white/12">
-                      Send test MCP tool call →
+                      Run test cli("phone snap") →
                     </button>
                   </div>
 
@@ -504,14 +588,14 @@
           <!-- Tactile Demo Controls -->
           <div class="mt-5 flex flex-col items-center gap-2.5">
             <div class="join rounded-full border border-[#dde0e7] bg-base-200 p-1 shadow-xs" role="group" aria-label="Try Aato flows">
+              <button type="button" data-demo="voice" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#059669] hover:bg-base-100 hover:text-[#047857]">
+                Live voice
+              </button>
               <button type="button" data-demo="goa" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
                 Run task
               </button>
-              <button type="button" data-demo="ask" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
-                ask() guard
-              </button>
               <button type="button" data-demo="mcp" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#4b515e] hover:bg-base-100 hover:text-base-content">
-                MCP &amp; Nightly
+                MCP CLI
               </button>
               <button type="button" data-demo="kill" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#b91c1c] hover:bg-[#fee2e2]">
                 Kill switch
@@ -535,8 +619,8 @@
           <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
             See it in motion.
           </h2>
-          <p class="mt-3 max-w-[48ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
-            32 seconds of Aato in 1:1 — live screen navigation, floating Auto-Rickshaw orb, ask() approvals, Volume-Down kill switch, and remote MCP control.
+          <p class="mt-3 max-w-[52ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
+            32 seconds of Aato v1.7 in 1:1 — always-open Live Voice Chat with Silero VAD &amp; Moonshine/Parakeet, floating Markdown Answer Cards, live screen control, ask() approvals, Volume-Down kill switch, and single-CLI MCP.
           </p>
         </div>
         <a href="demo.mp4" download="aato-launch-1x1.mp4"
@@ -569,12 +653,24 @@
             <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
               <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
                 <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
+                </svg>
+                <span>Live Voice Chat &amp; Answer Cards</span>
+              </dt>
+              <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
+                Always-open top Voice Bar powered by bundled neural Silero VAD + downloadable on-device Moonshine EN &amp; NVIDIA Parakeet 0.6B (or OpenAI Realtime / Groq / Deepgram). Answers float cleanly as scrollable Obsidian Markdown cards over any app.
+              </dd>
+            </div>
+
+            <div class="grid gap-2 py-6 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+              <dt class="flex items-center gap-3 font-medium text-base-content sm:col-span-5">
+                <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/>
                 </svg>
                 <span>Live Screen Control</span>
               </dt>
               <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
-                Reads structured Accessibility nodes across any Android app, taps, types, scrolls, and opens apps — with optional touch ripples and a floating Auto-Rickshaw orb.
+                Reads structured Accessibility nodes across any Android app, taps, types, scrolls, and opens apps — with optional touch ripples, Banking Safe auto-shield, and a floating Auto-Rickshaw orb.
               </dd>
             </div>
 
@@ -595,10 +691,10 @@
                 <svg class="h-5 w-5 shrink-0 text-[#575d6b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
                 </svg>
-                <span>Embedded MCP Server</span>
+                <span>Single-CLI MCP Server</span>
               </dt>
               <dd class="text-[0.9375rem] leading-[1.6] text-[#4b515e] sm:col-span-7">
-                Expose 17 phone tools over Streamable HTTP (JSON-RPC 2.0) to Claude Code, Codex, or any desktop agent across LAN Wi-Fi, Tailscale, ADB, or a 1-tap HTTPS tunnel.
+                Expose one clean <span class="font-code text-[0.88em]">cli</span> tool over Streamable HTTP (JSON-RPC 2.0) to Claude Code, Codex, or Cursor — run <span class="font-code text-[0.88em]">phone</span>, <span class="font-code text-[0.88em]">data</span>, <span class="font-code text-[0.88em]">ask</span>, and <span class="font-code text-[0.88em]">/memory/</span> pipes with native PNG screenshots over LAN, Tailscale, ADB, or a 1-tap HTTPS tunnel.
               </dd>
             </div>
 
@@ -876,6 +972,12 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
       const hwKillBtn = document.getElementById("hw-kill-btn");
       const viewChat = document.getElementById("view-chat");
       const viewApp = document.getElementById("view-app");
+      const viewVoice = document.getElementById("view-voice");
+      const voiceMetaLine = document.getElementById("voice-meta-line");
+      const voiceLiveCaption = document.getElementById("voice-live-caption");
+      const simAnswerCard = document.getElementById("sim-answer-card");
+      const simMailIndigo = document.getElementById("sim-mail-indigo");
+      const voiceMuteBtn = document.getElementById("voice-mute-btn");
       const chatStream = document.getElementById("chat-stream");
       const composerForm = document.getElementById("sim-composer-form");
       const composerInput = document.getElementById("sim-composer-input");
@@ -907,7 +1009,8 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
       const demoStatus = document.getElementById("demo-status");
       const replayDemoBtn = document.getElementById("replay-demo-btn");
 
-      let mode = "chat"; // chat | app | ask | chats | brain | settings
+      let mode = "chat"; // chat | voice | app | ask | chats | brain | settings
+      let voiceMuted = false;
       let mcpLive = true;
       let channel = "stable";
       let runToken = 0;
@@ -946,6 +1049,9 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
 
       function setMode(next) {
         mode = next;
+        viewVoice.style.opacity = next === "voice" ? "1" : "0";
+        viewVoice.style.pointerEvents = next === "voice" ? "auto" : "none";
+
         viewApp.style.opacity = (next === "app" || next === "ask") ? "1" : "0";
         viewApp.style.pointerEvents = (next === "app" || next === "ask") ? "auto" : "none";
 
@@ -1005,6 +1111,33 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
         hwKillBtn.classList.add("armed");
         appSplitBtn.className = "mt-3.5 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors";
         appSendBtn.className = "mt-2 h-10 w-full rounded-xl border border-white/12 bg-[#1b1e2a] text-[12px] font-semibold text-white transition-colors";
+
+        if (type === "voice") {
+          voiceMuted = false;
+          document.querySelectorAll(".sim-vbar").forEach((b) => b.classList.remove("paused"));
+          voiceMuteBtn.style.background = "#10b981";
+          simAnswerCard.style.opacity = "0";
+          simAnswerCard.style.transform = "translate3d(0, -14px, 0)";
+          simMailIndigo.className = "rounded-xl border border-white/8 bg-[#141620] p-2.5 text-[11px] transition-colors";
+          voiceMetaLine.textContent = "● LISTENING · MOONSHINE";
+          voiceMetaLine.style.color = "#34d399";
+          voiceLiveCaption.textContent = "“Open Gmail · Goa flight”";
+          setMode("voice");
+          setStatus("Always-open Live Voice Bar listening hands-free over Gmail…");
+          await sleep(650); if (tok !== runToken) return;
+          voiceMetaLine.textContent = "● ACTING · OPENING GMAIL";
+          voiceMetaLine.style.color = "#fbbf24";
+          simMailIndigo.className = "rounded-xl border border-[#34d399]/50 bg-[#10b981]/14 p-2.5 text-[11px] transition-colors";
+          await sleep(750); if (tok !== runToken) return;
+          voiceMetaLine.textContent = "● LIVE · MOONSHINE";
+          voiceMetaLine.style.color = "#34d399";
+          voiceLiveCaption.textContent = "“Summarize my schedule”";
+          simAnswerCard.style.opacity = "1";
+          simAnswerCard.style.transform = "translate3d(0, 0, 0)";
+          setStatus("Answer Card floats over any app while the mic stays live. Tap waveform to mute or Stop to exit.");
+          hwKillBtn.classList.remove("armed");
+          return;
+        }
 
         if (type === "flight") {
           activeThreadTitle.textContent = "IndiGo 6E-412";
@@ -1114,7 +1247,7 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
         toggleMcpKnob.className = mcpLive
           ? "h-5 w-5 translate-x-5 rounded-full bg-[#09090d] transition-transform"
           : "h-5 w-5 translate-x-0 rounded-full bg-white/75 transition-transform";
-        mcpStatusSub.textContent = mcpLive ? "● Live · 17 tools · Bearer Auth" : "○ Stopped · Press toggle to start";
+        mcpStatusSub.textContent = mcpLive ? "● Live · 1 CLI tool · Bearer Auth" : "○ Stopped · Press toggle to start";
         mcpStatusSub.style.color = mcpLive ? "#34d399" : "rgba(255,255,255,0.45)";
       }
 
@@ -1192,17 +1325,34 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
         runScenario("custom", q);
       });
 
+      document.getElementById("sim-voice-btn").addEventListener("click", () => runScenario("voice"));
+      document.getElementById("voice-stop-btn").addEventListener("click", () => {
+        runToken += 1;
+        setMode("chat");
+        showToast("Voice session ended", "#34d399");
+      });
+      document.getElementById("btn-dismiss-answer").addEventListener("click", () => {
+        simAnswerCard.style.opacity = "0";
+        simAnswerCard.style.transform = "translate3d(0, -14px, 0)";
+      });
+      voiceMuteBtn.addEventListener("click", () => {
+        voiceMuted = !voiceMuted;
+        document.querySelectorAll(".sim-vbar").forEach((b) => b.classList.toggle("paused", voiceMuted));
+        voiceMuteBtn.style.background = voiceMuted ? "#4b5563" : "#10b981";
+        voiceMetaLine.textContent = voiceMuted ? "○ MUTED · TAP TO RESUME" : "● LIVE · STILL LISTENING";
+        voiceMetaLine.style.color = voiceMuted ? "rgba(255,255,255,0.55)" : "#34d399";
+      });
       toggleMcpBtn.addEventListener("click", () => {
         mcpLive = !mcpLive;
         renderMcpToggle();
-        showToast(mcpLive ? "MCP server started (17 tools)" : "MCP server stopped", mcpLive ? "#34d399" : "#fb7185");
+        showToast(mcpLive ? "MCP server started (1 CLI tool)" : "MCP server stopped", mcpLive ? "#34d399" : "#fb7185");
       });
       document.getElementById("btn-ping-mcp").addEventListener("click", () => {
         if (!mcpLive) {
           showToast("Start MCP server first", "#fb7185");
           return;
         }
-        showToast('MCP ← tap_node("Confirm") · 200 OK (14ms)', "#34d399");
+        showToast('MCP ← cli("phone snap") · 200 OK (14ms)', "#34d399");
       });
       document.querySelectorAll("[data-channel]").forEach((btn) => {
         btn.addEventListener("click", () => renderChannel(btn.dataset.channel, true));
@@ -1244,9 +1394,9 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
         btn.addEventListener("click", () => {
           stopAutoplay(true);
           const d = btn.dataset.demo;
-          if (d === "goa") { resetChat(false); runScenario("goa"); }
-          else if (d === "ask") { setMode("ask"); setStatus("Tap Approve or Deny to test Aato's policy guardrail."); }
-          else if (d === "mcp") { setMode("settings"); renderChannel("nightly", true); setStatus("Switch Stable/Nightly or send a live MCP ping."); }
+          if (d === "voice") { runScenario("voice"); }
+          else if (d === "goa") { resetChat(false); runScenario("goa"); }
+          else if (d === "mcp") { setMode("settings"); renderChannel("nightly", true); setStatus("Single-CLI MCP live — test cli(\"phone snap\") or switch channels."); }
           else if (d === "kill") { triggerKillSwitch(); }
         });
       });
@@ -1285,13 +1435,18 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
         setMode("chat");
         setStatus("Auto-demo running — touch anywhere on the phone to take over.");
 
-        await sleep(700); if (myTok !== autoplayToken) return;
-        await moveFinger(68, 554, false); if (myTok !== autoplayToken) return;
-        await moveFinger(68, 554, true); if (myTok !== autoplayToken) return;
-        await moveFinger(68, 554, false); if (myTok !== autoplayToken) return;
+        await sleep(650); if (myTok !== autoplayToken) return;
+        // Tap the Emerald Live Voice Chat button!
+        await moveFinger(248, 594, false); if (myTok !== autoplayToken) return;
+        await moveFinger(248, 594, true); if (myTok !== autoplayToken) return;
+        await moveFinger(248, 594, false); if (myTok !== autoplayToken) return;
         autoplayDot.style.opacity = "0";
+        runScenario("voice");
+        await sleep(2800); if (myTok !== autoplayToken) return;
 
-        // Run flagship Splitwise + ask() flow
+        // Return to chat & run flagship Splitwise + ask() flow
+        setMode("chat");
+        await sleep(300); if (myTok !== autoplayToken) return;
         runScenario("goa");
         await sleep(3400); if (myTok !== autoplayToken) return;
 
