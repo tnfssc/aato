@@ -146,7 +146,6 @@ fun VoiceAsrSheet(
     val selectedLocalId = remember(prefsVersion) { app.prefs.asrLocalModelId }
     val silenceMs = remember(prefsVersion) { app.prefs.asrSilenceMs }
     val language = remember(prefsVersion) { app.prefs.asrLanguage }
-    val autoSendComposer = remember(prefsVersion) { app.prefs.asrAutoSendInComposer }
     val powerSkydiveVoice = remember(prefsVersion) { app.prefs.powerButtonSkydiveVoice }
     val hasSharedOpenAiKey = remember(prefsVersion) { app.prefs.getApiKey(ProviderClient.PROVIDER_OPENAI).isNotBlank() }
     val hasDedicatedKey = remember(engine, prefsVersion) { app.prefs.hasDedicatedAsrKey(engine) }
@@ -916,36 +915,6 @@ fun VoiceAsrSheet(
                             }
                         }
                     }
-                }
-
-                AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
-
-                // Auto-send toggle for composer mic
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aatoPress(pressedScale = 0.98f, haptic = true) {
-                            app.prefs.asrAutoSendInComposer = !autoSendComposer
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Auto-send voice in composer",
-                            style = AatoTypography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = AatoColors.Ink,
-                        )
-                        Text(
-                            text = "Send immediately when you finish speaking in chat & drawer",
-                            style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = AatoColors.SubInk,
-                        )
-                    }
-                    AatoToggle(
-                        checked = autoSendComposer,
-                        onToggle = { app.prefs.asrAutoSendInComposer = !autoSendComposer },
-                    )
                 }
 
                 AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)

@@ -614,6 +614,7 @@ class AatoMcpService : Service() {
             return ShellResult(
                 exitCode = res.exitCode,
                 output = combined,
+                screenshot = res.screenshot,
             )
         }
 

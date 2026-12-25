@@ -130,4 +130,31 @@ class SileroMoonshineLiveTest {
             vad.release()
         }
     }
+
+    @Test
+    fun renderLiveSkydiveBarWithMarkdownAnswerCard() {
+        var svc = page.sharath.aato.service.AatoAccessibilityService.instance
+        val deadline = System.currentTimeMillis() + 6_000L
+        while (svc == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(200L)
+            svc = page.sharath.aato.service.AatoAccessibilityService.instance
+        }
+        assumeTrue("AatoAccessibilityService must be enabled for overlay UI test", svc != null)
+        val overlay = requireNotNull(svc).overlay
+        val chatId = AatoApp.instance.chats.activeChatId.value
+        overlay.openSkydiveBar(startVoice = true, focusInlineType = false)
+        Thread.sleep(700L)
+        overlay.onRunDone(
+            chatId = chatId,
+            title = "Today's Schedule",
+            body = """
+                ## 3 events coming up
+                - **10:00 AM** — Design Sync (`Meet`)
+                - **2:30 PM** — Emirates check-in (`EK 204`)
+                - **6:30 PM** — Dinner with Maya at **Osteria**
+            """.trimIndent(),
+        )
+        Thread.sleep(3_500L)
+        assertTrue("Expected Skydive Bar + Answer Card overlay attached", overlay.isAnyOverlayAttached())
+    }
 }

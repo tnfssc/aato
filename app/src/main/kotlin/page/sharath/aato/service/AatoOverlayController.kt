@@ -219,10 +219,7 @@ class AatoOverlayController(
     private var lastScrolledMessageId: String = ""
     private val expandedWhisperIds = mutableSetOf<String>()
 
-    // Voice input inside Floating Drawer
-    private var voiceController: AatoVoiceController? = null
-    private var voiceListening = false
-    private var voicePreText = ""
+    // Transient hint strip timer inside Floating Drawer
     private var voiceHintRunnable: Runnable? = null
 
     // Surface 5: Brief completion pill
@@ -566,23 +563,45 @@ class AatoOverlayController(
         }
     }
 
+    fun onRunNotify(chatId: String, title: String, body: String) {
+        if (title.isBlank() && body.isBlank()) return
+        ui.post {
+            if (inOwnApp != true && !inProtectedApp && !isSuspended && !onLockscreen) {
+                showAnswerCard(chatId, title, body)
+            }
+        }
+    }
+
     fun onRunDone(chatId: String, title: String, body: String) {
         isActiveSession = false
         lastPlanSummary = ""
         lastPlanCompleted = 0
         lastPlanTotal = 0
         lastCliCommand = ""
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        val showCard = isPresentableAnswer(cleanTitle, cleanBody)
         ui.post {
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 if (liveVoiceActive || skydiveBarPinned) {
-                    // Seamless Skydive continuity: keep the exact same bar anchored & listening!
-                    liveVoiceStatus = body.trim().take(48).ifBlank { "Done · listening" }
+                    // Keep the exact same Skydive Bar anchored & listening — never auto-sleep!
+                    liveVoiceStatus = cleanTitle.takeIf { it.isNotBlank() && !it.equals("Done", ignoreCase = true) }
+                        ?.take(44)
+                        ?: cleanBody.lineSequence().firstOrNull()?.take(44)
+                        ?: "Done · listening"
                     if (dockView == null) attachDock() else refreshSkydiveBarState()
+                    if (showCard && !inProtectedApp) {
+                        showAnswerCard(chatId, cleanTitle, cleanBody)
+                    }
                 } else {
                     detachDock(immediate = false)
                     ensureIdleOrbIfAllowed()
-                    showCompletionBanner(chatId, title, body)
+                    if (showCard) {
+                        showAnswerCard(chatId, cleanTitle, cleanBody)
+                    } else {
+                        showCompletionBanner(chatId, cleanTitle, cleanBody)
+                    }
                 }
             } else if (!liveVoiceActive && !skydiveBarPinned) {
                 detachDock(immediate = true)
@@ -736,7 +755,8 @@ class AatoOverlayController(
 
     fun destroy() {
         hideAll()
-        destroyVoiceController()
+        voiceHintRunnable?.let { ui.removeCallbacks(it) }
+        voiceHintRunnable = null
         destroyLiveVoiceController()
         scope.cancel()
     }
@@ -2554,104 +2574,6 @@ class AatoOverlayController(
         }
     }
 
-    private fun ensureVoiceController(): AatoVoiceController {
-        voiceController?.let { return it }
-        val vc = AatoVoiceController(
-            context = service,
-            onPartial = { partial ->
-                ui.post {
-                    val inp = drawerInput ?: return@post
-                    val combined = if (voicePreText.isBlank()) partial else "$voicePreText $partial"
-                    inp.setText(combined)
-                    inp.setSelection(combined.length)
-                }
-            },
-            onFinal = { finalText ->
-                ui.post {
-                    val inp = drawerInput ?: return@post
-                    val clean = finalText.trim()
-                    if (clean.isNotEmpty()) {
-                        val combined = if (voicePreText.isBlank()) clean else "$voicePreText $clean"
-                        inp.setText(combined)
-                        inp.setSelection(combined.length)
-                        if (AatoApp.instance.prefs.asrAutoSendInComposer && voicePreText.isBlank()) {
-                            voiceListening = false
-                            voiceController?.stop()
-                            updateDrawerSendButton()
-                            val targetChat = drawerSelectedChatId.ifBlank { AatoApp.instance.chats.activeChatId.value }
-                            inp.setText("")
-                            AatoAgentService.sendPrompt(
-                                context = service,
-                                prompt = combined,
-                                chatId = targetChat,
-                                resumingFromBackground = true,
-                            )
-                            // Seamless Skydive handoff: collapse drawer & keep mic continuously LIVE over screen!
-                            skydiveBarPinned = true
-                            collapseDrawer(immediate = false)
-                            ui.postDelayed({
-                                if (inOwnApp != true && !isSuspended && !onLockscreen && !inProtectedApp) {
-                                    openSkydiveBar(startVoice = true, focusInlineType = false)
-                                }
-                            }, 220L)
-                            return@post
-                        }
-                    }
-                    voiceListening = false
-                    updateDrawerSendButton()
-                    updateDrawerLiveStatusStrip()
-                }
-            },
-            onRms = { rms ->
-                ui.post {
-                    val wrap = drawerSendWrap ?: return@post
-                    if (!voiceListening) return@post
-                    val norm = rms.coerceIn(0f, 1f)
-                    val s = 1f + norm * 0.12f
-                    wrap.scaleX = s
-                    wrap.scaleY = s
-                }
-            },
-            onStateChanged = { listening ->
-                ui.post {
-                    voiceListening = listening
-                    if (!listening) {
-                        drawerSendWrap?.let {
-                            it.scaleX = 1f
-                            it.scaleY = 1f
-                        }
-                    }
-                    updateDrawerSendButton()
-                    updateDrawerLiveStatusStrip()
-                }
-            },
-            onError = { errMsg ->
-                ui.post {
-                    voiceListening = false
-                    drawerSendWrap?.let {
-                        it.scaleX = 1f
-                        it.scaleY = 1f
-                    }
-                    updateDrawerSendButton()
-                    showDrawerTransientHint(errMsg.ifBlank { "Voice unavailable" }, openAppOnTap = errMsg.contains("Settings", ignoreCase = true) || errMsg.contains("permission", ignoreCase = true))
-                }
-            },
-            onStatus = { statusText ->
-                ui.post {
-                    if (voiceListening || statusText.contains("Transcribing", ignoreCase = true)) {
-                        drawerStatusLabel?.apply {
-                            visibility = View.VISIBLE
-                            setTextColor(resolveOverlayPalette().emerald)
-                            text = statusText
-                        }
-                    }
-                }
-            },
-        )
-        voiceController = vc
-        return vc
-    }
-
     // -------------------------------------------------------------------------
     // Skydive Live Voice Session (Unified Bar · Instant Interrupt Steering)
     // -------------------------------------------------------------------------
@@ -2803,11 +2725,9 @@ class AatoOverlayController(
             return false
         }
 
-        if (voiceListening) {
-            voiceController?.stop()
-            voiceListening = false
-        }
-
+        liveVoiceActive = true
+        liveVoicePartial = ""
+        liveVoiceStatus = "Starting…"
         val started = ensureLiveVoiceController().start()
         if (!started) {
             liveVoiceActive = false
@@ -2815,9 +2735,6 @@ class AatoOverlayController(
             return false
         }
 
-        liveVoiceActive = true
-        liveVoicePartial = ""
-        liveVoiceStatus = "Live · ${AsrClient.engineDisplayName(AatoApp.instance.prefs.asrEngine)}"
         refreshSkydiveBarState()
         return true
     }
@@ -2882,14 +2799,6 @@ class AatoOverlayController(
         refreshSkydiveBarState()
     }
 
-    private fun destroyVoiceController() {
-        voiceHintRunnable?.let { ui.removeCallbacks(it) }
-        voiceHintRunnable = null
-        voiceListening = false
-        voiceController?.destroy()
-        voiceController = null
-    }
-
     private fun showDrawerTransientHint(message: String, openAppOnTap: Boolean) {
         val label = drawerStatusLabel ?: return
         val t = resolveOverlayPalette()
@@ -2919,14 +2828,7 @@ class AatoOverlayController(
         ui.postDelayed(restore, 3_500L)
     }
 
-    private fun toggleDrawerVoice(triggerView: View) {
-        if (voiceListening) {
-            AatoHaptics.tick(triggerView)
-            voiceController?.stop()
-            voiceListening = false
-            updateDrawerSendButton()
-            return
-        }
+    private fun startVoiceChatFromDrawer(triggerView: View) {
         val granted = ContextCompat.checkSelfPermission(
             service,
             Manifest.permission.RECORD_AUDIO,
@@ -2936,17 +2838,8 @@ class AatoOverlayController(
             showDrawerTransientHint("Enable mic in Aato", openAppOnTap = true)
             return
         }
-        voicePreText = drawerInput?.text?.toString()?.trim().orEmpty()
-        val started = ensureVoiceController().start()
-        if (started) {
-            AatoHaptics.confirm(triggerView)
-            voiceListening = true
-            updateDrawerSendButton()
-            updateDrawerLiveStatusStrip()
-        } else {
-            AatoHaptics.reject(triggerView)
-            showDrawerTransientHint("Voice unavailable", openAppOnTap = false)
-        }
+        AatoHaptics.confirm(triggerView)
+        openSkydiveBar(startVoice = true, focusInlineType = false)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -3328,10 +3221,6 @@ class AatoOverlayController(
             }
 
             fun submitDrawerInput() {
-                if (voiceListening) {
-                    voiceController?.stop()
-                    voiceListening = false
-                }
                 val txt = input.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) return
                 input.setText("")
@@ -3372,19 +3261,19 @@ class AatoOverlayController(
             }
             composerRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
 
-            val sendGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, t.ink)
+            val sendGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.WAVEFORM, t.emerald)
             val sendWrap = FrameLayout(service).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(t.surfaceRaised)
+                    setColor(t.emeraldTint)
+                    setStroke(maxOf(1, (1.0f * dp).toInt()), t.emeraldStroke)
                 }
-                addView(sendGlyph, FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER))
+                addView(sendGlyph, FrameLayout.LayoutParams(px(19), px(19), Gravity.CENTER))
                 attachPressSpring(0.90f)
                 setOnClickListener { v ->
                     val txt = input.text?.toString()?.trim().orEmpty()
                     val isRunningThis = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == drawerSelectedChatId }
                     when {
-                        voiceListening -> toggleDrawerVoice(v)
                         txt.isNotEmpty() -> {
                             AatoHaptics.confirm(v)
                             submitDrawerInput()
@@ -3393,7 +3282,7 @@ class AatoOverlayController(
                             AatoHaptics.reject(v)
                             onStopRequested()
                         }
-                        else -> toggleDrawerVoice(v)
+                        else -> startVoiceChatFromDrawer(v)
                     }
                 }
             }
@@ -3499,12 +3388,6 @@ class AatoOverlayController(
         val runningThis = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == drawerSelectedChatId }
         val bg = wrap.background as? GradientDrawable
         when {
-            voiceListening -> {
-                wrap.contentDescription = "Stop listening"
-                bg?.setColor(t.emeraldTint)
-                bg?.setStroke(maxOf(1, (1.2f * dp).toInt()), t.emerald)
-                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, t.emerald)
-            }
             hasText -> {
                 wrap.contentDescription = "Send message"
                 bg?.setColor(t.primary)
@@ -3518,10 +3401,10 @@ class AatoOverlayController(
                 glyph.setGlyph(OverlayGlyphView.Glyph.STOP, t.danger)
             }
             else -> {
-                wrap.contentDescription = "Voice message"
-                bg?.setColor(t.surfaceRaised)
-                bg?.setStroke(0, 0)
-                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, t.ink)
+                wrap.contentDescription = "Start voice chat"
+                bg?.setColor(t.emeraldTint)
+                bg?.setStroke(maxOf(1, (1.0f * dp).toInt()), t.emeraldStroke)
+                glyph.setGlyph(OverlayGlyphView.Glyph.WAVEFORM, t.emerald)
             }
         }
     }
@@ -3529,12 +3412,6 @@ class AatoOverlayController(
     private fun updateDrawerLiveStatusStrip() {
         val label = drawerStatusLabel ?: return
         val t = resolveOverlayPalette()
-        if (voiceListening) {
-            label.visibility = View.VISIBLE
-            label.setTextColor(t.emerald)
-            label.text = "Listening…"
-            return
-        }
         val live = AatoApp.instance.liveState.value
         val runningThis = live.running && live.runningChatId == drawerSelectedChatId
         if (runningThis) {
@@ -4094,7 +3971,8 @@ class AatoOverlayController(
     fun collapseDrawer(immediate: Boolean = false) {
         val root = drawerRoot ?: return
         val panel = drawerPanel
-        destroyVoiceController()
+        voiceHintRunnable?.let { ui.removeCallbacks(it) }
+        voiceHintRunnable = null
         drawerHeightAnim?.cancel()
         drawerHeightAnim = null
         drawerDragSpring?.cancel()
@@ -4155,8 +4033,257 @@ class AatoOverlayController(
     }
 
     // -------------------------------------------------------------------------
-    // Surface 5: Brief Swipe-to-Fling Completion Pill (touch-paused auto-hide)
+    // Surface 5: Floating Markdown Answer Card + Brief Completion Pill
     // -------------------------------------------------------------------------
+
+    private fun isPresentableAnswer(title: String, body: String): Boolean {
+        val clean = body.trim()
+        if (clean.isEmpty()) return false
+        if (clean.length > 52) return true
+        if (clean.contains('\n')) return true
+        if (clean.contains("**") || clean.contains("`") || clean.startsWith("- ") || clean.startsWith("* ") || clean.startsWith("#")) return true
+        return title.equals("Done", ignoreCase = true) && clean.length > 30
+    }
+
+    /**
+     * Presents a readable, scrollable Obsidian Markdown card right over the active app so Aato
+     * can answer questions, show lists, summaries, or comparisons without closing Voice Chat.
+     * Stays on screen until dismissed via ✕, horizontal swipe on header, or the next command.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showAnswerCard(chatId: String, title: String, body: String) {
+        dismissCompletionBanner(immediate = true)
+        if (inOwnApp == true || inProtectedApp || isSuspended || onLockscreen) return
+        val cleanBody = body.trim()
+        val displayTitle = when {
+            title.isBlank() || title.equals("Done", ignoreCase = true) -> "Aato"
+            else -> title.trim()
+        }
+        if (cleanBody.isEmpty() && displayTitle == "Aato") return
+
+        val t = resolveOverlayPalette()
+        val sw = screenWidthPx()
+        val sh = screenHeightPx()
+        val cardW = minOf(sw - px(24), px(396))
+        val anchorBelowTopBar = dockView != null && dockedAtTop
+
+        val card = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = 14f * dp
+            setPadding(px(16), px(13), px(12), px(14))
+            background = GradientDrawable().apply {
+                setColor(skydiveBarSurfaceColor(t))
+                cornerRadius = 24f * dp
+                setStroke(hairlinePx, t.dockRim)
+            }
+        }
+
+        // Header row (swipe left/right on header to dismiss cleanly)
+        val headerRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val dot = View(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.emerald)
+            }
+        }
+        headerRow.addView(dot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(9) })
+
+        val titleView = TextView(service).apply {
+            text = displayTitle
+            setTextColor(t.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        headerRow.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+
+        val copyGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.COPY, t.subInk)
+        val copyBtn = FrameLayout(service).apply {
+            contentDescription = "Copy answer"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.surfaceRaised)
+            }
+            addView(copyGlyph, FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER))
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                AatoHaptics.tick(v)
+                val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val full = if (displayTitle != "Aato" && cleanBody.isNotEmpty()) "$displayTitle\n$cleanBody" else cleanBody.ifEmpty { displayTitle }
+                cm.setPrimaryClip(ClipData.newPlainText("Aato", full))
+                copyGlyph.setGlyph(OverlayGlyphView.Glyph.CHECK, t.emerald)
+                v.postDelayed({ copyGlyph.setGlyph(OverlayGlyphView.Glyph.COPY, t.subInk) }, 1400L)
+            }
+        }
+        headerRow.addView(copyBtn, LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(6) })
+
+        val expandBtn = FrameLayout(service).apply {
+            contentDescription = "Open in chat"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.surfaceRaised)
+            }
+            addView(
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.EXPAND, t.ink),
+                FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER),
+            )
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                AatoHaptics.tick(v)
+                dismissCompletionBanner(immediate = false)
+                openFloatingChatDrawer(chatId)
+            }
+        }
+        headerRow.addView(expandBtn, LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(6) })
+
+        val closeBtn = FrameLayout(service).apply {
+            contentDescription = "Dismiss answer"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.surfaceRaised)
+            }
+            addView(
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, t.ink),
+                FrameLayout.LayoutParams(px(12), px(12), Gravity.CENTER),
+            )
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                AatoHaptics.tick(v)
+                dismissCompletionBanner(immediate = false)
+            }
+        }
+        headerRow.addView(closeBtn, LinearLayout.LayoutParams(px(30), px(30)))
+        card.addView(headerRow)
+
+        if (cleanBody.isNotEmpty()) {
+            val maxBodyH = minOf((sh * 0.42f).toInt(), px(340))
+            val scroll = MaxHeightScrollView(service, maxBodyH).apply {
+                isVerticalScrollBarEnabled = true
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            }
+            val bodyView = TextView(service).apply {
+                text = formatOverlayMarkdown(cleanBody, t)
+                setTextColor(t.ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setLineSpacing(px(3).toFloat(), 1f)
+                setPadding(0, px(8), px(4), px(2))
+            }
+            scroll.addView(bodyView)
+            card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        val wrap = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipToPadding = false
+            clipChildren = false
+            setPadding(px(12), px(4), px(12), px(10))
+            addView(card, LinearLayout.LayoutParams(cardW, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        var downX = 0f
+        var dragging = false
+        var armed = false
+        var vt: VelocityTracker? = null
+        val dismissThreshold = px(90).toFloat()
+
+        headerRow.setOnTouchListener { v, ev ->
+            val curSw = screenWidthPx().toFloat()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    toastSpringAnim?.cancel()
+                    downX = ev.rawX
+                    dragging = false
+                    armed = false
+                    vt?.recycle()
+                    vt = VelocityTracker.obtain()
+                    addRawMovement(vt, ev)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    addRawMovement(vt, ev)
+                    val dx = ev.rawX - downX
+                    if (!dragging && abs(dx) > px(10)) dragging = true
+                    if (dragging) {
+                        card.translationX = dx
+                        card.alpha = (1f - (abs(dx) / (curSw * 0.62f))).coerceIn(0.25f, 1f)
+                        val nowArmed = abs(dx) >= dismissThreshold
+                        if (nowArmed != armed) {
+                            armed = nowArmed
+                            if (armed) AatoHaptics.thresholdActivate(v) else AatoHaptics.thresholdDeactivate(v)
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    addRawMovement(vt, ev)
+                    vt?.computeCurrentVelocity(1000)
+                    val vx = vt?.xVelocity ?: 0f
+                    vt?.recycle()
+                    vt = null
+                    if (dragging) {
+                        val fastFling = abs(vx) >= 750f * dp
+                        if (armed || fastFling) {
+                            val dir = if (abs(vx) > 200f) (if (vx >= 0f) 1f else -1f) else (if (card.translationX >= 0f) 1f else -1f)
+                            flingDismissCompletionBanner(wrap, card, dir * curSw)
+                        } else {
+                            card.animate().alpha(1f).setDuration(140L).start()
+                            toastSpringAnim?.cancel()
+                            toastSpringAnim = animateSpring(
+                                from = card.translationX,
+                                to = 0f,
+                                initialVelPxPerSec = vx,
+                                onUpdate = { tx -> card.translationX = tx },
+                            )
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            if (anchorBelowTopBar) {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                val barBottom = (dockLp?.y ?: topRestOffsetPx()) + (dockView?.height?.takeIf { it > 0 } ?: px(62))
+                y = barBottom + px(4)
+            } else {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = bottomRestOffsetPx()
+            }
+        }
+
+        runCatching {
+            wm.addView(wrap, lp)
+            toastView = wrap
+            ui.removeCallbacks(hideToastRunnable) // Answer cards stay readable until dismissed or next command!
+            if (isAnimationsEnabled()) {
+                val startTy = if (anchorBelowTopBar) -px(18).toFloat() else px(24).toFloat()
+                card.alpha = 0f
+                card.scaleX = 0.96f
+                card.scaleY = 0.96f
+                card.translationY = startTy
+                card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(190L).setInterpolator(expoOut).start()
+                toastSpringAnim?.cancel()
+                toastSpringAnim = animateSpring(
+                    from = startTy,
+                    to = 0f,
+                    onUpdate = { ty -> card.translationY = ty },
+                )
+            }
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showCompletionBanner(chatId: String, title: String, body: String) {
@@ -4574,6 +4701,7 @@ class AatoOverlayController(
             MINIMIZE,
             SHIELD,
             KEYBOARD,
+            WAVEFORM,
         }
 
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -4704,6 +4832,13 @@ class AatoOverlayController(
                     canvas.drawCircle(17.5f * s, 9.5f * s, r, fillPaint)
                     canvas.drawLine(8f * s, 14.5f * s, 16f * s, 14.5f * s, strokePaint)
                 }
+                Glyph.WAVEFORM -> {
+                    canvas.drawLine(4.5f * s, 9.5f * s, 4.5f * s, 14.5f * s, strokePaint)
+                    canvas.drawLine(8.25f * s, 6.5f * s, 8.25f * s, 17.5f * s, strokePaint)
+                    canvas.drawLine(12f * s, 4.5f * s, 12f * s, 19.5f * s, strokePaint)
+                    canvas.drawLine(15.75f * s, 7f * s, 15.75f * s, 17f * s, strokePaint)
+                    canvas.drawLine(19.5f * s, 9.5f * s, 19.5f * s, 14.5f * s, strokePaint)
+                }
             }
             canvas.restore()
         }
@@ -4804,6 +4939,17 @@ class AatoOverlayController(
                 rect.set(x, cy - barH * 0.5f, x + barW, cy + barH * 0.5f)
                 canvas.drawRoundRect(rect, radius, radius, paint)
             }
+        }
+    }
+
+    /** ScrollView capped to a clean max height so short answers wrap tightly and long answers scroll smoothly. */
+    private class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int,
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, capped)
         }
     }
 

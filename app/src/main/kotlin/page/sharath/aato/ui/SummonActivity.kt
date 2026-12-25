@@ -159,52 +159,7 @@ class SummonActivity : ComponentActivity() {
                 var imagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
                 var encodingImage by remember { mutableStateOf(sharedImageUri != null) }
 
-                // Voice dictation state
-                var voiceListening by remember { mutableStateOf(false) }
-                var voiceRms by remember { mutableFloatStateOf(0f) }
-                var voicePrefix by remember { mutableStateOf("") }
-                var voiceStatus by remember { mutableStateOf("Listening…") }
                 var voiceError by remember { mutableStateOf<String?>(null) }
-
-                val voiceController = remember(ctx) {
-                    AatoVoiceController(
-                        context = ctx,
-                        onPartial = { partial ->
-                            prompt = if (voicePrefix.isBlank()) partial else "$voicePrefix $partial"
-                        },
-                        onFinal = { finalText ->
-                            val combined = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
-                            prompt = combined
-                            AatoHaptics.confirm(view)
-                            if (AatoApp.instance.prefs.asrAutoSendInComposer && voicePrefix.isBlank() && combined.isNotBlank() && !dismissing) {
-                                dismissing = true
-                                AatoAgentService.sendPrompt(
-                                    context = this@SummonActivity,
-                                    prompt = combined,
-                                    imageBase64 = encodedImageB64,
-                                    resumingFromBackground = true,
-                                )
-                                visible = false
-                                scope.launch {
-                                    delay(180L)
-                                    finish()
-                                    overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
-                                }
-                            }
-                        },
-                        onRms = { rms -> voiceRms = rms },
-                        onStateChanged = { active ->
-                            voiceListening = active
-                            if (!active) voiceStatus = "Listening…"
-                        },
-                        onError = { msg -> voiceError = msg },
-                        onStatus = { status -> voiceStatus = status },
-                    )
-                }
-
-                DisposableEffect(voiceController) {
-                    onDispose { voiceController.destroy() }
-                }
 
                 LaunchedEffect(voiceError) {
                     if (voiceError != null) {
@@ -213,50 +168,50 @@ class SummonActivity : ComponentActivity() {
                     }
                 }
 
-                fun beginVoiceInput() {
-                    voiceError = null
-                    voicePrefix = prompt.trim()
-                    AatoHaptics.tick(view)
-                    voiceController.start()
-                }
-
-                val micPermLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission(),
-                ) { granted ->
-                    if (granted) {
-                        beginVoiceInput()
-                    } else {
-                        voiceError = "Microphone permission needed"
-                    }
-                }
-
-                fun toggleVoice() {
-                    if (voiceListening) {
-                        AatoHaptics.tick(view)
-                        voiceController.stop()
-                    } else {
-                        val granted = ContextCompat.checkSelfPermission(
-                            ctx,
-                            Manifest.permission.RECORD_AUDIO,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            beginVoiceInput()
-                        } else {
-                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    }
-                }
-
                 fun dismissAnimated(afterExit: () -> Unit = {}) {
                     if (dismissing) return
                     dismissing = true
-                    if (voiceListening) voiceController.stop()
                     visible = false
                     scope.launch {
                         delay(210L)
                         afterExit()
                         finish()
                         overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                    }
+                }
+
+                fun launchVoiceChatOverlay() {
+                    val svc = AatoAccessibilityService.instance
+                    if (svc == null) {
+                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
+                        dismissAnimated()
+                        return
+                    }
+                    AatoHaptics.confirm(view)
+                    dismissAnimated {
+                        svc.overlay.openSkydiveBar(startVoice = true, focusInlineType = false)
+                    }
+                }
+
+                val micPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    if (granted) {
+                        launchVoiceChatOverlay()
+                    } else {
+                        voiceError = "Microphone permission needed"
+                    }
+                }
+
+                fun startVoiceChat() {
+                    val granted = ContextCompat.checkSelfPermission(
+                        ctx,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        launchVoiceChatOverlay()
+                    } else {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
 
@@ -286,7 +241,6 @@ class SummonActivity : ComponentActivity() {
                     val text = prompt.trim().ifEmpty {
                         if (encodedImageB64 != null) "Analyze this shared image and handle it appropriately." else return
                     }
-                    if (voiceListening) voiceController.stop()
                     AatoHaptics.confirm(view)
                     AatoAgentService.sendPrompt(
                         context = this@SummonActivity,
@@ -448,7 +402,7 @@ class SummonActivity : ComponentActivity() {
                                         )
                                     } else {
                                         AatoOrb(
-                                            running = voiceListening,
+                                            running = false,
                                             needsYou = false,
                                             ready = true,
                                             size = 26.dp,
@@ -457,7 +411,6 @@ class SummonActivity : ComponentActivity() {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when {
-                                                voiceListening -> voiceStatus
                                                 encodingImage -> "Preparing shared image…"
                                                 sharedImageUri != null -> "Receipt / image attached"
                                                 currentApp.isNotBlank() -> "$currentApp in view"
@@ -465,7 +418,7 @@ class SummonActivity : ComponentActivity() {
                                             },
                                             style = AatoTypography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (voiceListening) AatoColors.Emerald else AatoColors.Ink,
+                                            color = AatoColors.Ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -482,30 +435,14 @@ class SummonActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Prompt box with 0.75dp Bone border & inline Voice Mic button
-                            val micPulseScale by animateFloatAsState(
-                                targetValue = if (voiceListening) 1f + voiceRms * 0.14f else 1f,
-                                animationSpec = AatoMotion.SnappySpring,
-                                label = "summon_mic_pulse",
-                            )
-                            val micBg by animateColorAsState(
-                                targetValue = if (voiceListening) AatoColors.EmeraldTint else AatoColors.SurfaceRaised,
-                                animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                                label = "summon_mic_bg",
-                            )
-                            val micBorder by animateColorAsState(
-                                targetValue = if (voiceListening) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
-                                animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
-                                label = "summon_mic_border",
-                            )
-
+                            // Prompt box with 0.75dp Bone border & 1-tap Voice Chat button
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .boneSurface(
                                         shape = RoundedCornerShape(18.dp),
                                         background = AatoColors.Surface,
-                                        border = if (voiceListening) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
+                                        border = AatoColors.SurfaceBorder,
                                     )
                                     .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -514,7 +451,7 @@ class SummonActivity : ComponentActivity() {
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                     if (prompt.isEmpty()) {
                                         Text(
-                                            text = if (voiceListening) "Speak your request…" else "What should I handle?",
+                                            text = "What should I handle?",
                                             style = AatoTypography.bodyMedium,
                                             color = AatoColors.SubInk,
                                         )
@@ -535,20 +472,16 @@ class SummonActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .graphicsLayer {
-                                            scaleX = micPulseScale
-                                            scaleY = micPulseScale
-                                        }
                                         .boneSurface(
                                             shape = CircleShape,
-                                            background = micBg,
-                                            border = micBorder,
+                                            background = AatoColors.EmeraldTint,
+                                            border = AatoColors.EmeraldStroke,
                                         )
-                                        .aatoPress(pressedScale = 0.90f) { toggleVoice() },
+                                        .aatoPress(pressedScale = 0.90f) { startVoiceChat() },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    MicIcon(
-                                        color = if (voiceListening) AatoColors.Emerald else AatoColors.Ink,
+                                    WaveformIcon(
+                                        color = AatoColors.Emerald,
                                         size = 16.dp,
                                     )
                                 }

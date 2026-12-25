@@ -33,7 +33,7 @@ data class McpConfig(
     val allowScreenControl: Boolean = true,
     val allowDataConnectors: Boolean = true,
     val allowShellAndMemory: Boolean = true,
-    val version: String = "1.1.0",
+    val version: String = "1.7.0",
 )
 
 data class McpCallEvent(
@@ -49,6 +49,7 @@ data class McpCallEvent(
 data class ShellResult(
     val exitCode: Int,
     val output: String,
+    val screenshot: SurfaceDriver.ScreenshotData? = null,
 )
 
 interface McpBackend {
@@ -68,6 +69,11 @@ interface McpBackend {
 /**
  * Embedded pure-JVM HTTP/1.1 + MCP Streamable HTTP (2025-03-26 / 2024-11-05 compatible) server.
  * Zero Android imports and zero external HTTP dependencies.
+ *
+ * Exposes a single minimalist CLI tool (`cli`) that accepts one `command` string and executes it
+ * through Aato's on-device CLI (`phone ...`, `data ...`, `ask ...`, `json ...`, and sandboxed
+ * `/memory/` shell pipelines), respecting per-capability safety toggles and returning JPEG
+ * screenshots natively as MCP image blocks.
  */
 class McpServer(
     initialConfig: McpConfig,
@@ -77,6 +83,7 @@ class McpServer(
 ) {
     companion object {
         const val PROTOCOL_VERSION = "2025-03-26"
+        const val CLI_TOOL_NAME = "cli"
         private const val MAX_WORKERS = 12
         private const val SOCKET_READ_TIMEOUT_MS = 30_000
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -85,9 +92,9 @@ class McpServer(
         private const val SSE_PING_INTERVAL_MS = 15_000L
         private const val MAX_RECENT_CALLS = 100
         private const val SERVER_INSTRUCTIONS =
-            "Aato on-device Android autonomous agent MCP server. Use phone_snapshot to inspect the current UI, " +
-                "phone_tap/phone_type/phone_swipe to interact, phone_ask_user before logins/payments, " +
-                "and memory_*/phone_data/phone_shell for local context."
+            "Aato on-device Android autonomous agent MCP server. Call the single `cli` tool with a command string " +
+                "(`phone snap`, `phone screenshot`, `phone tap @e1 --snap`, `phone type @e2 \"text\" --submit --snap`, " +
+                "`phone open \"Gmail\" --snap`, `data calendar`, `ask --mode takeover --title \"Enter PIN\"`, or Unix pipes over /memory/)."
 
         private val secureRandom = SecureRandom()
 
@@ -126,7 +133,6 @@ class McpServer(
 
     private data class ToolSpec(
         val name: String,
-        val group: CapabilityGroup,
         val description: String,
         val inputSchema: JSONObject,
     )
@@ -168,9 +174,6 @@ class McpServer(
     private val activeSessions = ConcurrentHashMap.newKeySet<String>()
     private val recentCallDeque = ArrayDeque<McpCallEvent>()
     private val workerSeq = AtomicInteger(0)
-
-    private val allTools: List<ToolSpec> = buildToolCatalog()
-    private val toolsByName: Map<String, ToolSpec> = allTools.associateBy { it.name }
 
     fun start(): Int {
         synchronized(lifecycleLock) {
@@ -334,9 +337,6 @@ class McpServer(
         }
     }
 
-    /**
-     * Returns true if the TCP socket may be reused for subsequent HTTP/1.1 requests.
-     */
     private fun dispatchHttpRequest(
         req: HttpRequest,
         socket: Socket,
@@ -502,7 +502,6 @@ class McpServer(
         }
         val extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
 
-        // JSON-RPC notifications (no id) return 202 Accepted.
         if (!hasId) {
             if (method == "notifications/cancelled") {
                 val reqId = params.opt("requestId")?.toString()
@@ -574,44 +573,42 @@ class McpServer(
         if (toolName.isEmpty()) {
             return jsonRpcError(id, -32602, "Missing required parameter: name")
         }
-        val spec = toolsByName[toolName]
-            ?: return jsonRpcError(id, -32602, "Unknown tool: $toolName")
+        if (toolName != CLI_TOOL_NAME) {
+            return jsonRpcError(id, -32602, "Unknown tool: $toolName. Use '$CLI_TOOL_NAME' with a command string.")
+        }
 
         val cfg = configRef.get()
+        val command = args.optString("command", "").trim()
         val callId = id?.toString()?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val startedAt = System.currentTimeMillis()
-        val summary = summarizeCall(toolName, args)
+        val summary = command.replace('\n', ' ').trim().take(80)
 
-        if (!isGroupEnabled(spec.group, cfg)) {
-            val msg = "Tool '$toolName' is disabled in Aato MCP settings (${spec.group.label} is off)."
-            recordCall(
-                McpCallEvent(
-                    id = callId,
-                    timestampMs = startedAt,
-                    tool = toolName,
-                    summary = summary,
-                    durationMs = 0L,
-                    ok = false,
-                    error = msg,
-                ),
-            )
+        if (command.isEmpty()) {
+            val err = "Missing required parameter: command"
+            recordCall(McpCallEvent(callId, startedAt, CLI_TOOL_NAME, summary, 0L, false, err))
+            return jsonRpcResult(id, toolOutcomeToJson(textError(err)))
+        }
+
+        val deniedGroup = findDisallowedCapability(command, cfg)
+        if (deniedGroup != null) {
+            val msg = "Command blocked in Aato MCP settings (${deniedGroup.label} is off)."
+            recordCall(McpCallEvent(callId, startedAt, CLI_TOOL_NAME, summary, 0L, false, msg))
             return jsonRpcResult(id, toolOutcomeToJson(textError(msg)))
         }
 
-        runCatching { onCallStarted?.invoke(toolName) }
+        runCatching { onCallStarted?.invoke(summary.ifEmpty { CLI_TOOL_NAME }) }
         val currentThread = Thread.currentThread()
         activeCallThreads[callId] = currentThread
 
         val outcome = try {
-            executeTool(toolName, args)
+            executeCliCommand(command)
         } catch (_: InterruptedException) {
-            Thread.interrupted() // Clear interrupt flag on pooled worker thread.
-            textError("Tool '$toolName' was cancelled.")
+            Thread.interrupted()
+            textError("Command was cancelled.")
         } catch (t: Throwable) {
-            textError("Tool '$toolName' failed: ${t.message ?: t.javaClass.simpleName}")
+            textError("CLI command failed: ${t.message ?: t.javaClass.simpleName}")
         } finally {
             activeCallThreads.remove(callId)
-            // Ensure pooled worker thread is never left interrupted after cancellation.
             Thread.interrupted()
         }
 
@@ -620,7 +617,7 @@ class McpServer(
             McpCallEvent(
                 id = callId,
                 timestampMs = startedAt,
-                tool = toolName,
+                tool = CLI_TOOL_NAME,
                 summary = summary,
                 durationMs = durationMs,
                 ok = !outcome.isError,
@@ -630,349 +627,280 @@ class McpServer(
         return jsonRpcResult(id, toolOutcomeToJson(outcome))
     }
 
-    private fun executeTool(name: String, args: JSONObject): ToolOutcome = when (name) {
-        "phone_snapshot" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val includeAll = args.optBoolean("include_all", false)
-            val includeScreenshot = args.optBoolean("include_screenshot", false)
-            val snap = driver.snapshot(includeAll = includeAll)
-            val content = JSONArray().put(textBlock(snap.toCompactText()))
-            if (includeScreenshot && !snap.blockedByPolicy) {
-                val shot = driver.screenshot()
-                when {
-                    !shot.error.isNullOrBlank() ->
-                        content.put(textBlock("Screenshot unavailable: ${shot.error}"))
-                    shot.isFlagSecureBlack ->
-                        content.put(textBlock("[FLAG_SECURE] ${shot.notice ?: "Screen pixels are hidden by the app's security policy."}"))
-                    shot.base64.isNotBlank() ->
-                        content.put(imageBlock(shot.base64, shot.mimeType.ifBlank { "image/jpeg" }))
+    private fun executeCliCommand(command: String): ToolOutcome {
+        val segments = splitShellSegments(command)
+        val firstTokens = segments.mapNotNull { leadingCommandToken(it) }
+
+        // Direct on-device approval / takeover prompt verb: `ask ...`
+        if (segments.size == 1 && firstTokens.firstOrNull() == "ask") {
+            return executeAskCli(segments.first())
+        }
+
+        // Ensure Accessibility Service is connected before running any `phone ...` command
+        if (firstTokens.any { it == "phone" } && backend.surfaceDriver() == null) {
+            return textError("Screen control unavailable: Aato Accessibility Service is not active on the device.")
+        }
+
+        val res = backend.runShell(command)
+        val shot = res.screenshot
+        if (res.exitCode != 0) {
+            val msg = buildString {
+                append("Exit code ").append(res.exitCode)
+                if (res.output.isNotBlank()) {
+                    append('\n').append(res.output.trimEnd())
                 }
             }
-            ToolOutcome(content = content)
+            return textError(msg)
         }
 
-        "phone_screenshot" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val maxWidth = args.optInt("max_width", 540).coerceIn(180, 1440)
-            val quality = args.optInt("quality", 75).coerceIn(20, 100)
-            val shot = driver.screenshot(maxWidth = maxWidth, quality = quality)
-            when {
-                !shot.error.isNullOrBlank() ->
-                    textError("Screenshot unavailable: ${shot.error}")
-                shot.isFlagSecureBlack ->
-                    textOk("[FLAG_SECURE] ${shot.notice ?: "Screen pixels are hidden by the app's security policy."}")
-                shot.base64.isBlank() ->
-                    textError("Screenshot returned empty image data.")
-                else -> {
-                    val mime = shot.mimeType.ifBlank { "image/jpeg" }
-                    val meta = "Screenshot captured (${shot.width}x${shot.height}, $mime)."
-                    val content = JSONArray()
-                        .put(imageBlock(shot.base64, mime))
-                        .put(textBlock(meta))
-                    ToolOutcome(content = content)
+        if (shot != null && !shot.isFlagSecureBlack && shot.base64.isNotBlank()) {
+            val mime = shot.mimeType.ifBlank { "image/jpeg" }
+            val text = res.output.trim().ifEmpty { "Screenshot captured (${shot.width}x${shot.height}, $mime)." }
+            val content = JSONArray()
+                .put(imageBlock(shot.base64, mime))
+                .put(textBlock(text))
+            return ToolOutcome(content = content, isError = false)
+        }
+
+        return textOk(res.output.ifEmpty { "(no output)" })
+    }
+
+    private fun executeAskCli(rawCmd: String): ToolOutcome {
+        val tokens = tokenizeShellArgs(rawCmd).drop(1)
+        if (tokens.isEmpty()) {
+            return textError("Usage: ask [--mode takeover|choice|input] [--title \"...\"] [--body \"...\"] [--choices \"A,B\"] [--timeout 180]")
+        }
+        var mode = "takeover"
+        var title = ""
+        var body = ""
+        val choices = mutableListOf<String>()
+        var timeoutSec = 180
+        val positional = mutableListOf<String>()
+
+        var i = 0
+        while (i < tokens.size) {
+            when (val tok = tokens[i]) {
+                "--mode" -> if (i + 1 < tokens.size) mode = tokens[++i].lowercase(Locale.ROOT)
+                "--title" -> if (i + 1 < tokens.size) title = tokens[++i]
+                "--body" -> if (i + 1 < tokens.size) body = tokens[++i]
+                "--choices" -> if (i + 1 < tokens.size) {
+                    choices.addAll(tokens[++i].split(',').map { it.trim() }.filter { it.isNotEmpty() })
+                }
+                "--timeout" -> if (i + 1 < tokens.size) {
+                    timeoutSec = tokens[++i].toIntOrNull() ?: timeoutSec
+                }
+                else -> positional.add(tok)
+            }
+            i++
+        }
+
+        if (title.isBlank() && positional.isNotEmpty()) {
+            title = positional.joinToString(" ")
+        }
+        if (title.isBlank()) {
+            return textError("Missing required title for `ask`.")
+        }
+        val safeMode = mode.takeIf { it in setOf("takeover", "choice", "input") } ?: "takeover"
+        val reply = backend.askUser(
+            mode = safeMode,
+            title = title,
+            body = body,
+            choices = choices,
+            timeoutMs = timeoutSec.coerceIn(5, 600) * 1000L,
+        )
+        return textOk(reply)
+    }
+
+    private fun findDisallowedCapability(command: String, cfg: McpConfig): CapabilityGroup? {
+        val segments = splitShellSegments(command)
+        if (segments.isEmpty()) return null
+        for (seg in segments) {
+            val verb = leadingCommandToken(seg) ?: continue
+            val group = when (verb) {
+                "phone", "ask" -> CapabilityGroup.SCREEN_CONTROL
+                "data" -> CapabilityGroup.DATA_CONNECTORS
+                else -> CapabilityGroup.SHELL_AND_MEMORY
+            }
+            if (!isGroupEnabled(group, cfg)) {
+                return group
+            }
+        }
+        return null
+    }
+
+    /** Splits a shell command string on top-level `&&`, `||`, `;`, `|`, and `\n` outside quotes. */
+    private fun splitShellSegments(command: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var escape = false
+        var i = 0
+        while (i < command.length) {
+            val ch = command[i]
+            if (escape) {
+                cur.append(ch)
+                escape = false
+                i++
+                continue
+            }
+            if (ch == '\\' && !inSingle) {
+                cur.append(ch)
+                escape = true
+                i++
+                continue
+            }
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle
+                cur.append(ch)
+                i++
+                continue
+            }
+            if (ch == '"' && !inSingle) {
+                inDouble = !inDouble
+                cur.append(ch)
+                i++
+                continue
+            }
+            if (!inSingle && !inDouble) {
+                val twoChar = if (i + 1 < command.length) command.substring(i, i + 2) else ""
+                if (twoChar == "&&" || twoChar == "||") {
+                    val seg = cur.toString().trim()
+                    if (seg.isNotEmpty()) out.add(seg)
+                    cur.setLength(0)
+                    i += 2
+                    continue
+                }
+                if (ch == ';' || ch == '|' || ch == '\n') {
+                    val seg = cur.toString().trim()
+                    if (seg.isNotEmpty()) out.add(seg)
+                    cur.setLength(0)
+                    i++
+                    continue
                 }
             }
+            cur.append(ch)
+            i++
         }
+        val tail = cur.toString().trim()
+        if (tail.isNotEmpty()) out.add(tail)
+        return out
+    }
 
-        "phone_tap" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val longPress = args.optBoolean("long_press", false)
-            val wantSnap = args.optBoolean("snapshot", true)
-            val refStr = args.optString("ref", "").trim()
-            val text = args.optString("text", "").trim()
-
-            val resultText = when {
-                refStr.isNotEmpty() -> driver.tapRef(normalizeRef(refStr), longPress = longPress)
-                hasNumber(args, "index") -> driver.tapRef("@e${args.getInt("index")}", longPress = longPress)
-                text.isNotEmpty() -> driver.tapText(text, exact = false, scroll = false)
-                hasNumber(args, "x") && hasNumber(args, "y") ->
-                    driver.tapPoint(args.getInt("x"), args.getInt("y"), longPress = longPress)
-                else -> return textError("Provide one of: index, ref, text, or x and y.")
+    private fun leadingCommandToken(segment: String): String? {
+        val tokens = tokenizeShellArgs(segment)
+        for (tok in tokens) {
+            // Skip leading VAR=value env assignments
+            if (tok.contains('=') && !tok.startsWith("-") && !tok.startsWith("=") &&
+                tok.substringBefore('=').all { it.isLetterOrDigit() || it == '_' }
+            ) {
+                continue
             }
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
+            return tok.substringAfterLast('/').lowercase(Locale.ROOT)
         }
+        return null
+    }
 
-        "phone_type" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val text = args.optString("text", "")
-            if (text.isEmpty()) return textError("Missing required parameter: text")
-            val refStr = args.optString("ref", "").trim()
-            val ref = when {
-                refStr.isNotEmpty() -> normalizeRef(refStr)
-                hasNumber(args, "index") -> "@e${args.getInt("index")}"
-                else -> "@focused"
+    private fun tokenizeShellArgs(line: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var escape = false
+        var hasToken = false
+        for (ch in line) {
+            if (escape) {
+                cur.append(ch)
+                escape = false
+                hasToken = true
+                continue
             }
-            val clear = args.optBoolean("clear", false)
-            val submit = args.optBoolean("submit", false)
-            val wantSnap = args.optBoolean("snapshot", true)
-            val resultText = driver.typeInto(ref = ref, text = text, clear = clear, submit = submit)
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
-        }
-
-        "phone_swipe" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val durationMs = args.optLong("duration_ms", 320L).coerceIn(50L, 3000L)
-            val wantSnap = args.optBoolean("snapshot", true)
-            val direction = args.optString("direction", "").trim().lowercase(Locale.ROOT)
-            val resultText = when {
-                hasNumber(args, "x1") && hasNumber(args, "y1") &&
-                    hasNumber(args, "x2") && hasNumber(args, "y2") ->
-                    driver.swipeCoords(
-                        args.getInt("x1"),
-                        args.getInt("y1"),
-                        args.getInt("x2"),
-                        args.getInt("y2"),
-                        durationMs,
-                    )
-                direction in setOf("up", "down", "left", "right") ->
-                    driver.swipe(direction, 0.6f, durationMs)
-                else -> return textError("Provide either direction (up|down|left|right) or x1, y1, x2, y2.")
+            if (ch == '\\' && !inSingle) {
+                escape = true
+                hasToken = true
+                continue
             }
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
-        }
-
-        "phone_scroll_to" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val text = args.optString("text", "").trim()
-            if (text.isEmpty()) return textError("Missing required parameter: text")
-            val direction = args.optString("direction", "up").trim().lowercase(Locale.ROOT)
-                .takeIf { it in setOf("up", "down", "left", "right") } ?: "up"
-            val maxSwipes = args.optInt("max_swipes", 6).coerceIn(1, 20)
-            val resultText = driver.scrollToText(query = text, direction = direction, maxSwipes = maxSwipes)
-            val wantSnap = args.optBoolean("snapshot", false)
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
-        }
-
-        "phone_key" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val key = args.optString("key", "").trim().lowercase(Locale.ROOT)
-            if (key !in setOf("back", "home", "recents", "enter")) {
-                return textError("Invalid key '$key'. Expected one of: back, home, recents, enter.")
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle
+                hasToken = true
+                continue
             }
-            val wantSnap = args.optBoolean("snapshot", true)
-            val resultText = driver.pressKey(key)
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
-        }
-
-        "phone_open_app" -> {
-            val driver = backend.surfaceDriver() ?: return driverUnavailable()
-            val app = args.optString("app", "").trim()
-            val settingsPanel = args.optString("settings_panel", "").trim()
-            val action = args.optString("action", "").trim()
-            val uri = args.optString("uri", "").trim()
-            val wantSnap = args.optBoolean("snapshot", true)
-
-            val resultText = when {
-                settingsPanel.isNotEmpty() -> driver.openSettingsPanel(settingsPanel)
-                uri.isNotEmpty() -> {
-                    val isWebUrl = uri.startsWith("http://", ignoreCase = true) ||
-                        uri.startsWith("https://", ignoreCase = true)
-                    if (isWebUrl && app.isEmpty() && action.isEmpty()) {
-                        driver.openUrl(uri)
-                    } else {
-                        driver.openIntent(uri, packageName = app.ifEmpty { null })
-                    }
+            if (ch == '"' && !inSingle) {
+                inDouble = !inDouble
+                hasToken = true
+                continue
+            }
+            if (ch.isWhitespace() && !inSingle && !inDouble) {
+                if (hasToken) {
+                    out.add(cur.toString())
+                    cur.setLength(0)
+                    hasToken = false
                 }
-                app.isNotEmpty() -> driver.openApp(app)
-                action.isNotEmpty() -> driver.openIntent(action, packageName = null)
-                else -> return textError("Provide at least one of: app, settings_panel, uri, or action.")
+                continue
             }
-            textOk(maybeAppendSnapshot(driver, resultText, wantSnap))
+            cur.append(ch)
+            hasToken = true
         }
+        if (hasToken) out.add(cur.toString())
+        return out
+    }
 
-        "phone_clipboard" -> {
-            val action = args.optString("action", "read").trim().lowercase(Locale.ROOT)
-            val driver = backend.surfaceDriver()
-            when (action) {
-                "read" -> {
-                    val fromDriver = driver?.readClipboard().orEmpty()
-                    val value = if (fromDriver.isNotEmpty()) fromDriver else backend.queryData("clipboard", args)
-                    textOk(value.ifEmpty { "(clipboard empty)" })
-                }
-                "write" -> {
-                    val text = args.optString("text", "")
-                    if (text.isEmpty()) return textError("Missing required parameter: text for clipboard write.")
-                    val res = if (driver != null) {
-                        driver.writeClipboard(text)
-                    } else {
-                        backend.queryData("clipboard", args)
-                    }
-                    textOk(res.ifBlank { "Clipboard updated." })
-                }
-                else -> textError("Invalid clipboard action '$action'. Expected 'read' or 'write'.")
-            }
+    private fun enabledTools(cfg: McpConfig): List<ToolSpec> {
+        if (!cfg.allowScreenControl && !cfg.allowDataConnectors && !cfg.allowShellAndMemory) {
+            return emptyList()
         }
+        return listOf(buildCliToolSpec(cfg))
+    }
 
-        "phone_device_info" -> {
-            val fromBackend = backend.queryData("device", args).trim()
-            val info = if (fromBackend.isNotEmpty() && fromBackend != "{}") {
-                fromBackend
-            } else {
-                backend.surfaceDriver()?.getDeviceInfo()?.trim().takeUnless { it.isNullOrEmpty() } ?: fromBackend.ifEmpty { "{}" }
-            }
-            textOk(info)
-        }
-
-        "phone_ask_user" -> {
-            val title = args.optString("title", "").trim()
-            if (title.isEmpty()) return textError("Missing required parameter: title")
-            val mode = args.optString("mode", "takeover").trim().lowercase(Locale.ROOT)
-                .takeIf { it in setOf("takeover", "choice", "input") } ?: "takeover"
-            val body = args.optString("body", "")
-            val choicesArr = args.optJSONArray("choices")
-            val choices = buildList {
-                if (choicesArr != null) {
-                    for (i in 0 until choicesArr.length()) {
-                        val item = choicesArr.optString(i, "").trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
-            }
-            val timeoutMs = args.optInt("timeout_sec", 180).coerceIn(5, 600) * 1000L
-            val reply = backend.askUser(
-                mode = mode,
-                title = title,
-                body = body,
-                choices = choices,
-                timeoutMs = timeoutMs,
+    private fun buildCliToolSpec(cfg: McpConfig): ToolSpec {
+        val sections = mutableListOf<String>()
+        if (cfg.allowScreenControl) {
+            sections.add(
+                "Screen (`phone` & `ask`): " +
+                    "phone state | phone snap [--all] | phone find <query> | phone screenshot [--width 540] [--quality 75] | " +
+                    "phone tap <@ref|x y> [--snap] | phone click <@ref> [--snap] | phone longpress <@ref|x y> [--snap] | " +
+                    "phone tap_text <query> [--exact] [--scroll] [--snap] | phone type <@ref|@focused> <text> [--clear] [--submit] [--snap] | " +
+                    "phone swipe <up|down|left|right|x1 y1 x2 y2> [--snap] | phone scroll <down|up|left|right> [--snap] | " +
+                    "phone scroll_to <query> [--dir up|down] [--max 5] | phone key <back|home|recents|enter> [--snap] | " +
+                    "phone open <app|pkg|url> [--snap] | phone settings <wifi|bt|battery|location|display|app|notif|sound|accessibility> | " +
+                    "phone clipboard [get|set <text>] | phone notif_reply <key> <text> | phone apps [query] | phone wait <ms|--text \"...\"|--app <pkg>> | " +
+                    "ask --mode <takeover|choice|input> --title \"...\" [--body \"...\"] [--choices \"A,B\"]"
             )
-            textOk(reply)
         }
-
-        "phone_notifications" -> {
-            val mode = args.optString("mode", "active").trim().lowercase(Locale.ROOT)
-            when (mode) {
-                "reply" -> {
-                    val key = args.optString("key", "").trim()
-                    val replyText = args.optString("reply_text", "")
-                    if (key.isEmpty() || replyText.isEmpty()) {
-                        return textError("Mode 'reply' requires non-empty 'key' and 'reply_text'.")
-                    }
-                    val driver = backend.surfaceDriver()
-                    val res = if (driver != null) {
-                        driver.replyNotification(key, replyText)
-                    } else {
-                        backend.queryData("notifications", args)
-                    }
-                    textOk(res)
-                }
-                "active", "ledger" -> {
-                    val res = backend.queryData("notifications", args)
-                    if (res.isBlank() && mode == "active") {
-                        textOk(backend.surfaceDriver()?.getActiveNotifications() ?: "[]")
-                    } else {
-                        textOk(res.ifBlank { "[]" })
-                    }
-                }
-                else -> textError("Invalid mode '$mode'. Expected one of: active, ledger, reply.")
-            }
+        if (cfg.allowDataConnectors) {
+            sections.add(
+                "Data (`data`): data notifications [--since 7d] [--query \"...\"] | data active_notifs | " +
+                    "data calendar [--days 14] | data contacts [query] | data sms [--limit 40] [--query \"...\"] | data clipboard | data device"
+            )
         }
-
-        "phone_data" -> {
-            val source = args.optString("source", "").trim().lowercase(Locale.ROOT)
-            if (source !in setOf("calendar", "contacts", "sms")) {
-                return textError("Invalid source '$source'. Expected one of: calendar, contacts, sms.")
-            }
-            val res = backend.queryData(source, args)
-            textOk(res.ifBlank { "[]" })
+        if (cfg.allowShellAndMemory) {
+            sections.add(
+                "Shell & Memory: Unix pipelines (`ls`, `cat`, `grep`, `awk`, `sed`, `json count`, `json sum <field>`) rooted at `/memory/`."
+            )
         }
+        val desc = "Execute an Aato CLI command string on the Android device. Supports `&&` chains and pipes; `phone screenshot` returns an image block.\n" +
+            sections.joinToString("\n")
 
-        "phone_shell" -> {
-            val command = args.optString("command", "").trim()
-            if (command.isEmpty()) return textError("Missing required parameter: command")
-            val res = backend.runShell(command)
-            if (res.exitCode != 0) {
-                val msg = buildString {
-                    append("Exit code ").append(res.exitCode)
-                    if (res.output.isNotBlank()) {
-                        append('\n').append(res.output.trimEnd())
-                    }
-                }
-                textError(msg)
-            } else {
-                textOk(res.output.ifEmpty { "(no output)" })
-            }
-        }
-
-        "memory_read" -> {
-            val mem = backend.memory()
-            val path = args.optString("path", "").trim()
-            if (path.isEmpty()) {
-                val files = mem.listFiles(includeScratch = true)
-                val out = if (files.isEmpty()) {
-                    "(memory empty)"
-                } else {
-                    files.joinToString("\n") { "/memory/$it" }
-                }
-                textOk(out)
-            } else {
-                val text = mem.readText(path)
-                textOk(if (text.isEmpty()) "(file empty or not found: $path)" else text)
-            }
-        }
-
-        "memory_write" -> {
-            val mem = backend.memory()
-            val path = args.optString("path", "").trim()
-            if (path.isEmpty()) return textError("Missing required parameter: path")
-            val find = if (args.has("find") && !args.isNull("find")) args.optString("find", "") else ""
-            if (find.isNotEmpty()) {
-                val replace = args.optString("replace", "")
-                val replaceAll = args.optBoolean("replace_all", false)
-                val res = mem.editText(path, oldText = find, newText = replace, replaceAll = replaceAll)
-                if (res.startsWith("ERROR:")) textError(res) else textOk(res)
-            } else if (args.has("content") && !args.isNull("content")) {
-                val content = args.getString("content")
-                mem.writeText(path, content)
-                textOk("Wrote $path (${content.length} chars).")
-            } else {
-                textError("Provide either 'content' (full write) or 'find' + 'replace' (surgical edit).")
-            }
-        }
-
-        "memory_search" -> {
-            val query = args.optString("query", "").trim()
-            if (query.isEmpty()) return textError("Missing required parameter: query")
-            val pathPrefix = args.optString("path_prefix", "")
-            val maxResults = args.optInt("max_results", 20).coerceIn(1, 100)
-            textOk(backend.memory().search(query, pathPrefix = pathPrefix, maxResults = maxResults))
-        }
-
-        else -> textError("Unknown tool: $name")
+        return ToolSpec(
+            name = CLI_TOOL_NAME,
+            description = desc,
+            inputSchema = schemaObj(
+                props = linkedMapOf(
+                    "command" to prop(
+                        "string",
+                        "Aato CLI command string to execute (e.g. `phone snap`, `phone open \"Gmail\" --snap`, `data calendar`, `ls /memory`).",
+                    ),
+                ),
+                required = listOf("command"),
+            ),
+        )
     }
 
-    private fun maybeAppendSnapshot(driver: SurfaceDriver, actionResult: String, wantSnap: Boolean): String {
-        if (!wantSnap) return actionResult
-        driver.waitFor(ms = 320L)
-        val snapText = driver.snapshot(includeAll = false).toCompactText()
-        return buildString {
-            val base = actionResult.trimEnd()
-            if (base.isNotEmpty()) {
-                append(base)
-                append("\n\n")
-            }
-            append(snapText)
-        }
+    private fun isGroupEnabled(group: CapabilityGroup, cfg: McpConfig): Boolean = when (group) {
+        CapabilityGroup.SCREEN_CONTROL -> cfg.allowScreenControl
+        CapabilityGroup.DATA_CONNECTORS -> cfg.allowDataConnectors
+        CapabilityGroup.SHELL_AND_MEMORY -> cfg.allowShellAndMemory
     }
-
-    private fun normalizeRef(raw: String): String {
-        val trimmed = raw.trim()
-        return when {
-            trimmed.startsWith("@") -> trimmed
-            trimmed.startsWith("e", ignoreCase = true) && trimmed.drop(1).all { it.isDigit() } ->
-                "@e${trimmed.drop(1)}"
-            trimmed.all { it.isDigit() } -> "@e$trimmed"
-            else -> "@$trimmed"
-        }
-    }
-
-    private fun hasNumber(obj: JSONObject, key: String): Boolean {
-        if (!obj.has(key) || obj.isNull(key)) return false
-        return obj.opt(key) is Number
-    }
-
-    private fun driverUnavailable(): ToolOutcome =
-        textError("Screen control unavailable: Aato Accessibility Service is not active on the device.")
 
     private fun textBlock(text: String): JSONObject =
         JSONObject().put("type", "text").put("text", text)
@@ -1003,15 +931,6 @@ class McpServer(
         .put("id", id ?: JSONObject.NULL)
         .put("error", JSONObject().put("code", code).put("message", message))
 
-    private fun enabledTools(cfg: McpConfig): List<ToolSpec> =
-        allTools.filter { isGroupEnabled(it.group, cfg) }
-
-    private fun isGroupEnabled(group: CapabilityGroup, cfg: McpConfig): Boolean = when (group) {
-        CapabilityGroup.SCREEN_CONTROL -> cfg.allowScreenControl
-        CapabilityGroup.DATA_CONNECTORS -> cfg.allowDataConnectors
-        CapabilityGroup.SHELL_AND_MEMORY -> cfg.allowShellAndMemory
-    }
-
     private fun isAuthorized(req: HttpRequest, expectedToken: String): Boolean {
         if (expectedToken.isBlank()) return false
         val authHeader = req.headers["authorization"]?.trim().orEmpty()
@@ -1026,36 +945,6 @@ class McpServer(
             expectedToken.toByteArray(StandardCharsets.UTF_8),
             candidate.toByteArray(StandardCharsets.UTF_8),
         )
-    }
-
-    private fun summarizeCall(toolName: String, args: JSONObject): String {
-        val raw = when (toolName) {
-            "phone_tap" -> when {
-                args.optString("ref", "").isNotBlank() -> args.optString("ref")
-                hasNumber(args, "index") -> "@e${args.getInt("index")}"
-                args.optString("text", "").isNotBlank() -> "\"${args.optString("text")}\""
-                hasNumber(args, "x") && hasNumber(args, "y") -> "(${args.getInt("x")},${args.getInt("y")})"
-                else -> ""
-            }
-            "phone_type" -> "\"${args.optString("text", "").take(40)}\""
-            "phone_swipe" -> args.optString("direction", "").ifBlank { "coords" }
-            "phone_scroll_to" -> "\"${args.optString("text", "").take(40)}\""
-            "phone_key" -> args.optString("key", "")
-            "phone_open_app" -> args.optString("app", "")
-                .ifBlank { args.optString("settings_panel", "") }
-                .ifBlank { args.optString("uri", "") }
-                .ifBlank { args.optString("action", "") }
-            "phone_clipboard" -> args.optString("action", "read")
-            "phone_ask_user" -> "${args.optString("mode", "takeover")}: ${args.optString("title", "")}"
-            "phone_notifications" -> args.optString("mode", "active")
-            "phone_data" -> args.optString("source", "")
-            "phone_shell" -> args.optString("command", "")
-            "memory_read" -> args.optString("path", "").ifBlank { "(list)" }
-            "memory_write" -> args.optString("path", "")
-            "memory_search" -> "\"${args.optString("query", "")}\""
-            else -> ""
-        }
-        return raw.replace('\n', ' ').trim().take(80)
     }
 
     private fun normalizePath(rawPath: String): String {
@@ -1159,7 +1048,6 @@ class McpServer(
                 ?: throw BadRequestException("Invalid chunk size: $hexSize")
             if (chunkSize < 0) throw BadRequestException("Negative chunk size")
             if (chunkSize == 0) {
-                // Consume optional trailer headers until blank line.
                 while (true) {
                     val trailer = readAsciiLine(input) ?: break
                     if (trailer.isEmpty()) break
@@ -1171,7 +1059,6 @@ class McpServer(
             }
             val chunk = readExactBytes(input, chunkSize)
             out.write(chunk)
-            // Consume trailing CRLF after chunk payload.
             readAsciiLine(input) ?: throw EOFException("Unexpected EOF after chunk payload")
         }
         return out.toByteArray()
@@ -1249,236 +1136,6 @@ class McpServer(
         sb.append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
     }
 
-    private fun buildToolCatalog(): List<ToolSpec> = listOf(
-        // Screen Control (11 tools)
-        ToolSpec(
-            name = "phone_snapshot",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Inspect the current Android screen accessibility UI tree (refs like @e1, @e2, bounds, labels, active app). Optionally attach a JPEG screenshot.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "include_screenshot" to prop("boolean", "Also capture and attach a JPEG screenshot image block (default false)."),
-                    "include_all" to prop("boolean", "Include non-interactive layout nodes (default false)."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_screenshot",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Capture the current Android screen as a JPEG image content block plus dimensions metadata.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "max_width" to prop("integer", "Maximum screenshot width in pixels (default 540)."),
-                    "quality" to prop("integer", "JPEG quality 20..100 (default 75)."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_tap",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Tap an element by 1-based snapshot index (e.g. 1 for @e1), explicit ref, visible text, or x/y coordinates.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "index" to prop("integer", "1-based element index from phone_snapshot (maps to @e<index>)."),
-                    "ref" to prop("string", "Optional explicit element ref such as @e1."),
-                    "text" to prop("string", "Visible text or content description to tap."),
-                    "x" to prop("integer", "Normalized (0..1000) or pixel X coordinate."),
-                    "y" to prop("integer", "Normalized (0..1000) or pixel Y coordinate."),
-                    "long_press" to prop("boolean", "Perform a long press instead of a tap (default false)."),
-                    "snapshot" to prop("boolean", "Return an updated UI snapshot after tapping (default true)."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_type",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Type text into a specific element index/ref or the currently focused input field.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "text" to prop("string", "Text to enter."),
-                    "index" to prop("integer", "Optional 1-based element index from phone_snapshot (defaults to focused input)."),
-                    "ref" to prop("string", "Optional explicit element ref such as @e3."),
-                    "clear" to prop("boolean", "Clear existing text before typing (default false)."),
-                    "submit" to prop("boolean", "Press Enter / IME action after typing (default false)."),
-                    "snapshot" to prop("boolean", "Return an updated UI snapshot after typing (default true)."),
-                ),
-                required = listOf("text"),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_swipe",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Swipe in a cardinal direction or between explicit coordinates.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "direction" to propEnum("string", listOf("up", "down", "left", "right"), "Swipe direction."),
-                    "x1" to prop("integer", "Start X coordinate."),
-                    "y1" to prop("integer", "Start Y coordinate."),
-                    "x2" to prop("integer", "End X coordinate."),
-                    "y2" to prop("integer", "End Y coordinate."),
-                    "duration_ms" to prop("integer", "Gesture duration in milliseconds (default 320)."),
-                    "snapshot" to prop("boolean", "Return an updated UI snapshot after swiping (default true)."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_scroll_to",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Scroll until an element containing the requested text appears on screen.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "text" to prop("string", "Target text to scroll into view."),
-                    "direction" to propEnum("string", listOf("up", "down", "left", "right"), "Swipe direction while scrolling (default up)."),
-                    "max_swipes" to prop("integer", "Maximum number of swipes (default 6)."),
-                ),
-                required = listOf("text"),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_key",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Press a system navigation or IME key.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "key" to propEnum("string", listOf("back", "home", "recents", "enter"), "Key to press."),
-                    "snapshot" to prop("boolean", "Return an updated UI snapshot after pressing the key (default true)."),
-                ),
-                required = listOf("key"),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_open_app",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Launch an installed app by name/package, open a system settings panel, or open a URL/deep-link intent.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "app" to prop("string", "App display name or Android package name."),
-                    "settings_panel" to prop("string", "Settings panel: wifi, bt, battery, location, display, app, notif, sound, accessibility."),
-                    "action" to prop("string", "Intent action or URI."),
-                    "uri" to prop("string", "Web URL or deep-link URI."),
-                    "snapshot" to prop("boolean", "Return an updated UI snapshot after launching (default true)."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_clipboard",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Read from or write to the Android clipboard.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "action" to propEnum("string", listOf("read", "write"), "Clipboard operation."),
-                    "text" to prop("string", "Text to copy to clipboard when action is 'write'."),
-                ),
-                required = listOf("action"),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_device_info",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Read device status metadata (battery, charging, connectivity, model, Android version).",
-            inputSchema = schemaObj(props = emptyMap()),
-        ),
-        ToolSpec(
-            name = "phone_ask_user",
-            group = CapabilityGroup.SCREEN_CONTROL,
-            description = "Prompt the user on-device for approval, takeover (logins/payments/OTP), multiple choice, or free-text input.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "mode" to propEnum("string", listOf("takeover", "choice", "input"), "Prompt mode (default takeover)."),
-                    "title" to prop("string", "Short prompt title shown to the user."),
-                    "body" to prop("string", "Detailed context explaining what is needed."),
-                    "choices" to JSONObject()
-                        .put("type", "array")
-                        .put("items", JSONObject().put("type", "string"))
-                        .put("description", "Choice labels when mode is 'choice'."),
-                    "timeout_sec" to prop("integer", "Seconds to wait for user response (default 180)."),
-                ),
-                required = listOf("title"),
-            ),
-        ),
-
-        // Data Connectors (2 tools)
-        ToolSpec(
-            name = "phone_notifications",
-            group = CapabilityGroup.DATA_CONNECTORS,
-            description = "Read active notifications, search the local notification ledger, or send an inline notification reply.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "mode" to propEnum("string", listOf("active", "ledger", "reply"), "Operation mode (default active)."),
-                    "limit" to prop("integer", "Maximum notifications to return (default 25)."),
-                    "query" to prop("string", "Optional keyword filter."),
-                    "key" to prop("string", "Notification key when mode is 'reply'."),
-                    "reply_text" to prop("string", "Inline reply text when mode is 'reply'."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "phone_data",
-            group = CapabilityGroup.DATA_CONNECTORS,
-            description = "Query opt-in on-device personal data connectors (calendar events, contacts, or SMS messages).",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "source" to propEnum("string", listOf("calendar", "contacts", "sms"), "Data connector source."),
-                    "query" to prop("string", "Optional search filter."),
-                    "days" to prop("integer", "Lookahead/lookback days for calendar or SMS (default 7)."),
-                    "limit" to prop("integer", "Maximum items to return (default 30)."),
-                ),
-                required = listOf("source"),
-            ),
-        ),
-
-        // Shell & Memory (4 tools)
-        ToolSpec(
-            name = "phone_shell",
-            group = CapabilityGroup.SHELL_AND_MEMORY,
-            description = "Run a Unix shell pipeline inside Aato's sandboxed `/memory/` workspace.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "command" to prop("string", "Shell command to execute."),
-                ),
-                required = listOf("command"),
-            ),
-        ),
-        ToolSpec(
-            name = "memory_read",
-            group = CapabilityGroup.SHELL_AND_MEMORY,
-            description = "List all files in `/memory/` when path is omitted, or read the UTF-8 contents of a specific `/memory/` file.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "path" to prop("string", "Optional relative or `/memory/...` path. Omit to list memory files."),
-                ),
-            ),
-        ),
-        ToolSpec(
-            name = "memory_write",
-            group = CapabilityGroup.SHELL_AND_MEMORY,
-            description = "Write a file under `/memory/` (full overwrite via `content`) or perform a surgical search-and-replace via `find` + `replace`.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "path" to prop("string", "Target path under `/memory/` (e.g. `notes/todo.md`)."),
-                    "content" to prop("string", "Full file content to write atomically."),
-                    "find" to prop("string", "Exact existing text to replace surgically."),
-                    "replace" to prop("string", "Replacement text when `find` is provided."),
-                    "replace_all" to prop("boolean", "Replace all occurrences when using `find` (default false)."),
-                ),
-                required = listOf("path"),
-            ),
-        ),
-        ToolSpec(
-            name = "memory_search",
-            group = CapabilityGroup.SHELL_AND_MEMORY,
-            description = "Case-insensitive full-text search across `/memory/` files.",
-            inputSchema = schemaObj(
-                props = linkedMapOf(
-                    "query" to prop("string", "Search query string."),
-                    "path_prefix" to prop("string", "Optional subdirectory filter such as `notes/` or `ledger/`."),
-                    "max_results" to prop("integer", "Maximum matching lines to return (default 20)."),
-                ),
-                required = listOf("query"),
-            ),
-        ),
-    )
-
     private fun schemaObj(
         props: Map<String, JSONObject>,
         required: List<String> = emptyList(),
@@ -1498,12 +1155,6 @@ class McpServer(
 
     private fun prop(type: String, description: String): JSONObject =
         JSONObject().put("type", type).put("description", description)
-
-    private fun propEnum(type: String, values: List<String>, description: String): JSONObject =
-        JSONObject()
-            .put("type", type)
-            .put("enum", JSONArray(values))
-            .put("description", description)
 
     private inner class DaemonThreadFactory(private val prefix: String) : ThreadFactory {
         override fun newThread(r: Runnable): Thread {

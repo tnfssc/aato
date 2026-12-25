@@ -678,6 +678,7 @@ class AatoAgentService : Service() {
                                     choices = listOfNotNull(payload.actionLabel),
                                 )
                             )
+                            AatoAccessibilityService.instance?.overlay?.onRunNotify(chatId, payload.title, payload.body)
                             postUpdateNotification(chatId, payload.title, payload.body)
                         }
 

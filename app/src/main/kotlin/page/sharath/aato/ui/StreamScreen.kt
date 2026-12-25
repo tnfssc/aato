@@ -156,9 +156,8 @@ private data class SlashCommandItem(
 
 private enum class ComposerActionMode {
     STOP,
-    LISTENING,
     SEND,
-    MIC,
+    VOICE_CHAT,
 }
 
 private fun groupStream(entries: List<StreamStore.Entry>): List<StreamBlock> {
@@ -244,69 +243,8 @@ fun StreamScreen(
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // Continuous live voice wired to AatoVoiceController — never kills the mic after 1 sentence,
-    // and seamlessly hands off to the floating Skydive Bar the moment Aato acts on another app!
-    var voiceListening by remember { mutableStateOf(false) }
-    var voiceRms by remember { mutableFloatStateOf(0f) }
-    var voicePrefix by remember { mutableStateOf("") }
-    var voiceStatus by remember { mutableStateOf("Listening…") }
+    // 1-tap Live Voice Chat launcher (minimizes Aato and opens the floating Skydive Voice Bar)
     var voiceError by remember { mutableStateOf<String?>(null) }
-
-    val voiceController = remember(ctx) {
-        AatoVoiceController(
-            context = ctx,
-            mode = AatoVoiceController.Mode.CONTINUOUS_LIVE,
-            onPartial = { partial ->
-                input = if (voicePrefix.isBlank()) partial else "$voicePrefix $partial"
-            },
-            onFinal = { finalText ->
-                val clean = finalText.trim()
-                if (clean.isEmpty()) return@AatoVoiceController
-                if (page.sharath.aato.core.UtteranceFilter.isQuickStopCommand(clean)) {
-                    AatoHaptics.reject(view)
-                    onStopRun()
-                    input = ""
-                    voicePrefix = ""
-                    return@AatoVoiceController
-                }
-                val combined = if (voicePrefix.isBlank()) clean else "$voicePrefix $clean"
-                AatoHaptics.confirm(view)
-                if (app.prefs.asrAutoSendInComposer && voicePrefix.isBlank() && combined.isNotBlank()) {
-                    input = ""
-                    voicePrefix = ""
-                    // Arm seamless Skydive mic handoff so when Aato switches apps, the mic stays LIVE!
-                    AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
-                    onSendPrompt(combined, false, attachedImage?.base64)
-                    attachedImage = null
-                } else {
-                    input = combined
-                }
-            },
-            onRms = { rms -> voiceRms = rms },
-            onStateChanged = { active ->
-                voiceListening = active
-                if (!active) voiceStatus = "Listening…"
-            },
-            onError = { msg -> voiceError = msg },
-            onStatus = { status -> voiceStatus = status },
-        )
-    }
-
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, voiceController) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && voiceController.isListening) {
-                // Release in-app AudioRecord cleanly so floating Skydive Bar can pick up the mic seamlessly
-                AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
-                voiceController.stop()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(obs)
-            voiceController.destroy()
-        }
-    }
 
     LaunchedEffect(voiceError) {
         if (voiceError != null) {
@@ -315,25 +253,12 @@ fun StreamScreen(
         }
     }
 
-    fun startVoiceDictation() {
-        voiceError = null
-        voicePrefix = input.trim()
-        AatoHaptics.tick(view)
-        if (voiceController.start()) {
-            AatoAccessibilityService.instance?.overlay?.armLiveVoiceHandoff()
-        }
-    }
-
-    // Launch hands-free Skydive Voice Bar over other apps in 1 tap from inside Aato
-    var pendingSkydiveLaunch by remember { mutableStateOf(false) }
-
     fun launchSkydiveLiveOverApps() {
         val svc = AatoAccessibilityService.instance
         if (svc == null) {
             AatoControlManager.openAccessibilitySettingsForAato(ctx)
             return
         }
-        if (voiceListening) voiceController.stop()
         AatoHaptics.confirm(view)
         (ctx as? android.app.Activity)?.moveTaskToBack(true)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -347,10 +272,8 @@ fun StreamScreen(
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val wantSkydive = pendingSkydiveLaunch
-        pendingSkydiveLaunch = false
         if (granted) {
-            if (wantSkydive) launchSkydiveLiveOverApps() else startVoiceDictation()
+            launchSkydiveLiveOverApps()
         } else {
             voiceError = "Microphone permission needed"
         }
@@ -364,32 +287,12 @@ fun StreamScreen(
         if (granted) {
             launchSkydiveLiveOverApps()
         } else {
-            pendingSkydiveLaunch = true
             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    fun onMicTap() {
-        if (voiceListening) {
-            AatoHaptics.tick(view)
-            AatoAccessibilityService.instance?.overlay?.disarmLiveVoiceHandoff()
-            voiceController.stop()
-        } else {
-            val granted = ContextCompat.checkSelfPermission(
-                ctx,
-                Manifest.permission.RECORD_AUDIO,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                startVoiceDictation()
-            } else {
-                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
         }
     }
 
     LaunchedEffect(activeChatId) {
         attachedImage = null
-        if (voiceListening) voiceController.stop()
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -524,7 +427,6 @@ fun StreamScreen(
     fun dispatchComposerInput() {
         val txt = input.trim().ifEmpty { if (attachedImage != null) "Analyze this image." else "" }
         if (txt.isEmpty()) return
-        if (voiceListening) voiceController.stop()
         AatoHaptics.confirm(view)
         val img = attachedImage?.base64
         input = ""
@@ -642,23 +544,11 @@ fun StreamScreen(
                     }
                 }
 
-                // Right: Skydive Live Voice / Brain / New Chat / Settings (crisp 36dp circles with 6dp gaps)
+                // Right: Brain / New Chat / Settings (crisp 36dp circles with 6dp gaps)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (a11yReady) {
-                        AatoCircleIconButton(
-                            onClick = ::onLaunchSkydiveTap,
-                            size = 36.dp,
-                            background = AatoColors.EmeraldTint,
-                            border = AatoColors.EmeraldStroke,
-                            contentDescription = "Start Live Voice over apps",
-                            modifier = Modifier.testTag("aato_btn_skydive_live"),
-                        ) {
-                            WaveformIcon(color = AatoColors.Emerald, size = 16.dp)
-                        }
-                    }
                     AatoCircleIconButton(
                         onClick = { onOpenMemory("brain") },
                         size = 36.dp,
@@ -1143,7 +1033,7 @@ fun StreamScreen(
                             hazeState = streamHazeState,
                             shape = ContinuousRoundedRectangle(27.dp),
                             tintColor = AatoColors.PillGlass,
-                            border = if (voiceListening) AatoColors.EmeraldStroke else AatoColors.DockRim,
+                            border = AatoColors.DockRim,
                             blurRadius = 24.dp,
                         )
                         .padding(start = 13.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
@@ -1175,13 +1065,12 @@ fun StreamScreen(
                         if (input.isEmpty()) {
                             Text(
                                 text = when {
-                                    voiceListening -> voiceStatus
                                     runningThisChat -> "Steer Aato mid-run…"
                                     attachedImage != null -> "Ask about this image…"
                                     else -> "Message Aato or type /…"
                                 },
                                 style = AatoTypography.bodyMedium,
-                                color = if (voiceListening) AatoColors.Emerald else AatoColors.SubInk,
+                                color = AatoColors.SubInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1201,20 +1090,18 @@ fun StreamScreen(
                     }
                 }
 
-                // Morphing 54dp Action Circle (Mic -> Send -> Stop -> Listening Pulse)
+                // Morphing 54dp Action Circle (Voice Chat -> Send -> Stop)
                 val hasInput = input.isNotBlank() || attachedImage != null
                 val actionMode = when {
-                    voiceListening -> ComposerActionMode.LISTENING
                     runningThisChat && !hasInput -> ComposerActionMode.STOP
                     hasInput -> ComposerActionMode.SEND
-                    else -> ComposerActionMode.MIC
+                    else -> ComposerActionMode.VOICE_CHAT
                 }
                 val actionBg by animateColorAsState(
                     targetValue = when (actionMode) {
                         ComposerActionMode.STOP -> AatoColors.DangerTint
-                        ComposerActionMode.LISTENING -> AatoColors.EmeraldTint
                         ComposerActionMode.SEND -> AatoColors.Primary
-                        ComposerActionMode.MIC -> AatoColors.PillGlass
+                        ComposerActionMode.VOICE_CHAT -> AatoColors.EmeraldTint
                     },
                     animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
                     label = "composer_action_bg",
@@ -1222,28 +1109,18 @@ fun StreamScreen(
                 val actionBorder by animateColorAsState(
                     targetValue = when (actionMode) {
                         ComposerActionMode.STOP -> AatoColors.DangerStroke
-                        ComposerActionMode.LISTENING -> AatoColors.EmeraldStroke
                         ComposerActionMode.SEND -> Color.Transparent
-                        ComposerActionMode.MIC -> AatoColors.DockRim
+                        ComposerActionMode.VOICE_CHAT -> AatoColors.EmeraldStroke
                     },
                     animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
                     label = "composer_action_border",
-                )
-                val rmsScale by animateFloatAsState(
-                    targetValue = if (actionMode == ComposerActionMode.LISTENING) 1f + voiceRms * 0.14f else 1f,
-                    animationSpec = AatoMotion.SnappySpring,
-                    label = "composer_mic_rms_scale",
                 )
 
                 Box(
                     modifier = Modifier
                         .size(54.dp)
-                        .graphicsLayer {
-                            scaleX = rmsScale
-                            scaleY = rmsScale
-                        }
                         .aatoGlassSurface(
-                            hazeState = if (actionMode == ComposerActionMode.MIC) streamHazeState else null,
+                            hazeState = null,
                             shape = CircleShape,
                             tintColor = actionBg,
                             border = actionBorder,
@@ -1256,8 +1133,7 @@ fun StreamScreen(
                                     onStopRun()
                                 }
                                 ComposerActionMode.SEND -> dispatchComposerInput()
-                                ComposerActionMode.MIC,
-                                ComposerActionMode.LISTENING -> onMicTap()
+                                ComposerActionMode.VOICE_CHAT -> onLaunchSkydiveTap()
                             }
                         }
                         .testTag("aato_btn_action"),
@@ -1276,8 +1152,7 @@ fun StreamScreen(
                         when (mode) {
                             ComposerActionMode.STOP -> StopIcon(color = AatoColors.Danger, size = 16.dp)
                             ComposerActionMode.SEND -> ArrowUpIcon(color = AatoColors.OnPrimary, size = 18.dp)
-                            ComposerActionMode.LISTENING -> MicIcon(color = AatoColors.Emerald, size = 19.dp)
-                            ComposerActionMode.MIC -> MicIcon(color = AatoColors.Ink, size = 18.dp)
+                            ComposerActionMode.VOICE_CHAT -> WaveformIcon(color = AatoColors.Emerald, size = 20.dp)
                         }
                     }
                 }

@@ -241,9 +241,9 @@ fun McpServerSheet(
                     )
                     Text(
                         text = if (mcpState.running) {
-                            "Streamable HTTP · Volume Down kills immediately"
+                            "Single `cli` tool · Streamable HTTP · Volume Down kills"
                         } else {
-                            "Expose phone tools to Claude Code, Codex & Cursor"
+                            "Expose Aato CLI as one MCP tool to Claude Code, Codex & Cursor"
                         },
                         style = AatoTypography.bodySmall.copy(fontSize = 12.sp),
                         color = AatoColors.SubInk,
