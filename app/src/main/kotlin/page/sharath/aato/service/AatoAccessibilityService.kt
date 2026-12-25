@@ -3,10 +3,13 @@ package page.sharath.aato.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -80,6 +83,20 @@ class AatoAccessibilityService : AccessibilityService() {
     lateinit var overlay: AatoOverlayController
         private set
 
+    private var lockReceiverRegistered = false
+    private val screenLockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val locked = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> true
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> AatoControlManager.isDeviceLocked(this@AatoAccessibilityService)
+                else -> AatoControlManager.isDeviceLocked(this@AatoAccessibilityService)
+            }
+            if (::overlay.isInitialized) {
+                overlay.setOnLockscreen(locked)
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlay = AatoOverlayController(this) {
@@ -90,6 +107,16 @@ class AatoAccessibilityService : AccessibilityService() {
         val activeNow = AatoApp.instance.liveState.value.running || AatoMcpService.state.value.running
         setAutomationProfileActive(activeNow)
         AatoControlManager.onServiceConnected(this)
+        val lockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_USER_UNLOCKED)
+        }
+        runCatching {
+            registerReceiver(screenLockReceiver, lockFilter, RECEIVER_NOT_EXPORTED)
+            lockReceiverRegistered = true
+        }
+        overlay.setOnLockscreen(AatoControlManager.isDeviceLocked(this))
         overlay.setInOwnApp(page.sharath.aato.ui.MainActivity.isForeground)
         val curPkg = getCurrentState().packageName
         if (curPkg.isNotBlank() && curPkg != packageName) {
@@ -134,6 +161,11 @@ class AatoAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val locked = AatoControlManager.isDeviceLocked(this)
+        if (::overlay.isInitialized) {
+            overlay.setOnLockscreen(locked)
+        }
+        if (locked) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val pkg = event.packageName?.toString().orEmpty()
@@ -170,6 +202,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (AatoControlManager.isDeviceLocked(this)) return super.onKeyEvent(event)
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
             event.action == KeyEvent.ACTION_DOWN
         ) {
@@ -194,6 +227,10 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (lockReceiverRegistered) {
+            runCatching { unregisterReceiver(screenLockReceiver) }
+            lockReceiverRegistered = false
+        }
         if (::overlay.isInitialized) runCatching { overlay.destroy() }
         clearCachedNodes()
         appLabelCache.clear()
@@ -257,6 +294,7 @@ class AatoAccessibilityService : AccessibilityService() {
      * Used by `waitFor(text)` and `scrollToText()` to prevent floating overlay strobing.
      */
     fun peekWindowsForText(query: String): Boolean {
+        if (AatoControlManager.isDeviceLocked(this)) return false
         val needle = query.trim()
         if (needle.isEmpty()) return false
         val wins = windows ?: return false
@@ -287,6 +325,16 @@ class AatoAccessibilityService : AccessibilityService() {
 
     private fun captureSnapshotInternal(policy: PolicyGuard, includeAll: Boolean): SurfaceDriver.Snapshot {
         val t0 = System.nanoTime()
+        if (AatoControlManager.isDeviceLocked(this)) {
+            return SurfaceDriver.Snapshot(
+                state = getCurrentState(),
+                elements = emptyList(),
+                elapsedMs = (System.nanoTime() - t0) / 1e6,
+                rawNodeCount = 0,
+                blockedByPolicy = true,
+                policyNotice = "Device is locked. Aato never inspects or interacts with the lockscreen.",
+            )
+        }
         if (!automationProfileActive) {
             setAutomationProfileActive(true)
             runCatching { Thread.sleep(50L) }
@@ -432,6 +480,16 @@ class AatoAccessibilityService : AccessibilityService() {
         maxWidth: Int = 540,
         quality: Int = 75,
     ): SurfaceDriver.ScreenshotData = overlay.withOverlaySuspended(settleMs = 55L) {
+        if (AatoControlManager.isDeviceLocked(this)) {
+            return@withOverlaySuspended SurfaceDriver.ScreenshotData(
+                mimeType = "image/jpeg",
+                base64 = "",
+                width = 0,
+                height = 0,
+                isFlagSecureBlack = false,
+                error = "Device is locked. Aato never captures screenshots on the lockscreen.",
+            )
+        }
         val state = getCurrentState()
         if (state.packageName == packageName) {
             return@withOverlaySuspended SurfaceDriver.ScreenshotData(
@@ -646,6 +704,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     fun tapRef(ref: String, policy: PolicyGuard, longPress: Boolean, approved: Boolean): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val bounds = refBounds[ref] ?: return "Error: unknown ref $ref (run `phone snap` first)"
         val pkg = refPackages[ref].orEmpty()
         val label = refLabels[ref].orEmpty()
@@ -678,6 +737,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     fun clickRef(ref: String, policy: PolicyGuard, approved: Boolean): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val node = refNodes[ref] ?: return "Error: unknown ref $ref (run `phone snap` first)"
         val pkg = refPackages[ref].orEmpty()
         val label = refLabels[ref].orEmpty()
@@ -693,6 +753,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     fun tapPoint(x: Int, y: Int, policy: PolicyGuard, longPress: Boolean): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val st = getCurrentState()
         if (policy.isBlocked(st.packageName)) return "BLOCKED: ${st.packageName} is restricted."
         val (px, py) = resolvePoint(x, y)
@@ -715,6 +776,7 @@ class AatoAccessibilityService : AccessibilityService() {
         policy: PolicyGuard,
         approved: Boolean,
     ): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val needle = query.trim()
         if (needle.isEmpty()) return "Error: query cannot be empty"
         val snap = captureSnapshot(policy, includeAll = false)
@@ -746,6 +808,7 @@ class AatoAccessibilityService : AccessibilityService() {
         maxSwipes: Int,
         policy: PolicyGuard,
     ): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val needle = query.trim()
         if (needle.isEmpty()) return "Error: query cannot be empty"
         if (peekWindowsForText(needle)) return "Found \"$needle\" on current screen"
@@ -803,6 +866,9 @@ class AatoAccessibilityService : AccessibilityService() {
 
     fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean, policy: PolicyGuard): String =
         overlay.withOverlaySuspended(settleMs = 35L) {
+            if (AatoControlManager.isDeviceLocked(this)) {
+                return@withOverlaySuspended "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+            }
             val st = getCurrentState()
             if (policy.isBlocked(st.packageName)) return@withOverlaySuspended "BLOCKED: ${st.packageName} is restricted."
 
@@ -931,6 +997,7 @@ class AatoAccessibilityService : AccessibilityService() {
      * - Falls back to AccessibilityNodeInfo ACTION_SCROLL_FORWARD/BACKWARD if gesture is cancelled
      */
     fun swipeSmart(direction: String, durationMs: Long, policy: PolicyGuard): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         var feedbackCoords: Quad? = null
         val result = overlay.withOverlaySuspended(settleMs = 55L) {
             val st = getCurrentState()
@@ -1069,6 +1136,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long, policy: PolicyGuard): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val st = getCurrentState()
         if (policy.isBlocked(st.packageName)) return "BLOCKED: ${st.packageName} is restricted."
         val (px1, py1) = resolvePoint(x1, y1)
@@ -1086,6 +1154,7 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     fun pressKey(key: String): String {
+        if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val ok = when (key.lowercase()) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)

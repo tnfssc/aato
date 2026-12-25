@@ -308,6 +308,7 @@ fun SettingsSheet(
                     status = controlStatus,
                     active = a11yConnected || onDemandReady,
                     onClick = {
+                        AatoControlManager.ensureAccessibilityComponentEnabled(ctx)
                         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
                     modifier = Modifier
@@ -321,6 +322,7 @@ fun SettingsSheet(
                     status = if (notifsActive) "$loggedAlertCount logged" else "Off",
                     active = notifsActive,
                     onClick = {
+                        AatoControlManager.ensureNotificationComponentEnabled(ctx)
                         ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     },
                     modifier = Modifier

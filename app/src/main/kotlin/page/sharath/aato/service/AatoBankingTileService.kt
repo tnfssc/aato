@@ -23,9 +23,18 @@ class AatoBankingTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked || AatoControlManager.isDeviceLocked(this)) {
+            unlockAndRun { handleClickUnlocked() }
+            return
+        }
+        handleClickUnlocked()
+    }
+
+    private fun handleClickUnlocked() {
         val connected = AatoAccessibilityService.connected.value
         val enabledInSettings = AatoControlManager.isServiceEnabledInSettings(this)
-        if (connected || enabledInSettings) {
+        val a11yCompEnabled = AatoControlManager.isAccessibilityComponentEnabled(this)
+        if (connected || enabledInSettings || (a11yCompEnabled && !AatoApp.instance.prefs.bankingPausedByUser)) {
             AatoControlManager.pauseForBanking(this)
             refreshTile()
             return
@@ -39,6 +48,8 @@ class AatoBankingTileService : TileService() {
 
         AatoApp.instance.prefs.bankingPausedByUser = false
         AatoControlManager.cancelPausedNotification(this)
+        AatoControlManager.ensureAccessibilityComponentEnabled(this)
+        AatoControlManager.resumeNotificationListener(this)
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pi = PendingIntent.getActivity(this, 4195, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         startActivityAndCollapse(pi)
@@ -48,14 +59,16 @@ class AatoBankingTileService : TileService() {
         val tile = qsTile ?: return
         val prefs = AatoApp.instance.prefs
         val connected = AatoAccessibilityService.connected.value
+        val compEnabled = AatoControlManager.isAccessibilityComponentEnabled(this)
         val onDemand = prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(this)
-        val bankingSafe = !connected
+        val bankingSafe = !connected && (!prefs.deepBankingShieldEnabled || !compEnabled)
 
         tile.state = if (bankingSafe) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.subtitle = when {
             onDemand && !connected -> "On-demand"
-            bankingSafe -> "Control paused"
-            else -> "Tap to pause"
+            bankingSafe -> "Hidden & safe"
+            !connected -> "Paused"
+            else -> "Tap to hide"
         }
         tile.updateTile()
     }

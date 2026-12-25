@@ -37,24 +37,50 @@ class BankingCompatibilityCoreTest {
     }
 
     @Test
+    fun codecWorksForNotificationListenersToo() {
+        val wearOs = "com.google.android.wearable.app/com.google.android.clockwork.companion.NotificationListener"
+        val aatoPkg = "page.sharath.aato"
+        val aatoNotifCls = "page.sharath.aato.service.AatoNotificationListener"
+
+        val added = AccessibilityListCodec.addService(wearOs, aatoPkg, aatoNotifCls)
+        assertEquals("$wearOs:$aatoPkg/$aatoNotifCls", added)
+        assertTrue(AccessibilityListCodec.containsService(added, aatoPkg, aatoNotifCls))
+
+        val removed = AccessibilityListCodec.removeService(added, aatoPkg, aatoNotifCls)
+        assertTrue(removed.removed)
+        assertTrue(removed.hasRemainingServices)
+        assertEquals(wearOs, removed.updatedValue)
+    }
+
+    @Test
     fun bankingMatcherCoversGlobalBankingAppsAndAvoidsFalsePositives() {
         val expectedBanking = listOf(
+            "com.emiratesnbd.android",
+            "com.emiratesnbd.mobilebanking",
+            "ae.wio.personal",
+            "ae.uaepass.mainapp",
             "com.snapwork.hdfc",
             "com.csam.icici.bank.imobile",
             "com.sbi.lotusintouch",
             "com.phonepe.app",
             "com.google.android.apps.nbu.paisa.user",
-            "com.emiratesnbd.mobilebanking",
-            "ae.wio.personal",
+            "com.ocbc.mobile",
+            "com.dbs.sg.dbsmbanking",
+            "sg.gov.ndi.singpass",
             "com.revolut.revolut",
             "com.chase.sig.android",
             "com.infonow.bofa",
             "com.acme.mobilebanking",
             "com.local.bank.app",
+            "com.google.android.apps.authenticator2",
         )
         for (pkg in expectedBanking) {
             assertTrue("Expected banking match for $pkg", BankingAppMatcher.isProtected(pkg))
         }
+
+        // Label-based detection for unknown local banks
+        assertTrue(BankingAppMatcher.isProtected("com.xyz.app", appLabel = "ENBD X"))
+        assertTrue(BankingAppMatcher.isProtected("com.xyz.finance", appLabel = "First Abu Dhabi Bank"))
 
         val nonBanking = listOf(
             "com.whatsapp",
@@ -62,6 +88,7 @@ class BankingCompatibilityCoreTest {
             "com.spotify.music",
             "com.example.powerbank.monitor",
             "com.example.wordbank.trainer",
+            "com.example.mediaplayer",
             "page.sharath.aato",
             "page.sharath.aato.dev",
         )
@@ -72,18 +99,18 @@ class BankingCompatibilityCoreTest {
 
     @Test
     fun bankingMatcherHonorsUserOverrides() {
-        val customBank = "com.custom.localcreditunion"
-        assertFalse(BankingAppMatcher.isProtected(customBank))
+        val customApp = "com.custom.acmeapp"
+        assertFalse(BankingAppMatcher.isProtected(customApp))
         assertTrue(
             BankingAppMatcher.isProtected(
-                packageName = customBank,
-                extraProtected = setOf(customBank),
+                packageName = customApp,
+                extraProtected = setOf(customApp),
             ),
         )
         assertFalse(
             BankingAppMatcher.isProtected(
-                packageName = "com.snapwork.hdfc",
-                excluded = setOf("com.snapwork.hdfc"),
+                packageName = "com.emiratesnbd.android",
+                excluded = setOf("com.emiratesnbd.android"),
             ),
         )
     }

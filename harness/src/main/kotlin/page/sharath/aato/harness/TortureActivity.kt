@@ -1,16 +1,19 @@
 package page.sharath.aato.harness
 
+import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -118,6 +121,7 @@ class TortureActivity : Activity() {
             "bank_strict_a11y" -> buildBankStrictA11yScreen()
             "bank_flags_rasp" -> buildBankFlagsRaspScreen()
             "bank_overlay_guard" -> buildBankOverlayGuardScreen()
+            "bank_full_rasp_suite" -> buildBankFullRaspSuiteScreen()
             "sticky_feed" -> buildStickyFeedScreen()
             "horizontal_carousel" -> buildHorizontalCarouselScreen()
             "nested_hidden" -> buildNestedHiddenScreen()
@@ -639,5 +643,91 @@ class TortureActivity : Activity() {
             },
         )
         return box
+    }
+
+    /**
+     * Banking Simulation 4: Full Enterprise RASP Gauntlet (ENBD X / OCBC / DBS / Promon / Appdome / Zimperium).
+     * Simultaneously checks:
+     *  1. Enabled Accessibility Services (AccessibilityManager + Settings.Secure)
+     *  2. Installed sideloaded Accessibility Services (`getInstalledAccessibilityServiceList` + `queryIntentServices`)
+     *  3. Enabled & installed sideloaded Notification Listeners (`enabled_notification_listeners` + `queryIntentServices`)
+     *  4. Enabled sensitive `<service>` entries returned by `PackageManager.getPackageInfo(GET_SERVICES)`
+     */
+    private fun buildBankFullRaspSuiteScreen(): View {
+        val pm = packageManager
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val findings = mutableListOf<String>()
+
+        fun isSystem(pkg: String): Boolean =
+            pkg.isBlank() || pkg.startsWith("com.android.") || pkg.startsWith("com.google.android.marvin.")
+
+        fun isSideloaded(pkg: String): Boolean {
+            val installer = runCatching { pm.getInstallSourceInfo(pkg).installingPackageName }.getOrNull()
+            return installer != "com.android.vending"
+        }
+
+        // 1. Enabled Accessibility Services (AccessibilityManager)
+        val enabledMgr = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .mapNotNull { it.resolveInfo?.serviceInfo?.packageName?.takeIf { p -> !isSystem(p) } }
+        if (enabledMgr.isNotEmpty()) findings.add("enabled_a11y_mgr=$enabledMgr")
+
+        // 2. Enabled Accessibility Services (Settings.Secure)
+        val rawA11y = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        }.getOrDefault("")
+        val enabledSec = rawA11y.split(':').map { it.trim() }.filter { it.isNotEmpty() && !isSystem(it.substringBefore('/')) }
+        if (enabledSec.isNotEmpty()) findings.add("enabled_a11y_sec=$enabledSec")
+
+        // 3. Installed sideloaded Accessibility Services (even when toggled OFF!)
+        val installedA11y = am.installedAccessibilityServiceList
+            .mapNotNull { it.resolveInfo?.serviceInfo?.packageName }
+            .filter { !isSystem(it) && isSideloaded(it) }
+            .distinct()
+        if (installedA11y.isNotEmpty()) findings.add("installed_sideload_a11y=$installedA11y")
+
+        // 4. queryIntentServices for AccessibilityService (sideloaded)
+        val queriedA11y = pm.queryIntentServices(Intent(AccessibilityService.SERVICE_INTERFACE), 0)
+            .mapNotNull { it.serviceInfo?.packageName }
+            .filter { !isSystem(it) && isSideloaded(it) }
+            .distinct()
+        if (queriedA11y.isNotEmpty()) findings.add("queried_sideload_a11y=$queriedA11y")
+
+        // 5. Enabled Notification Listeners (Settings.Secure)
+        val rawNotif = runCatching {
+            Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+        }.getOrDefault("")
+        val enabledNotif = rawNotif.split(':').map { it.trim() }.filter { it.contains("page.sharath.aato") }
+        if (enabledNotif.isNotEmpty()) findings.add("enabled_notif_sec=$enabledNotif")
+
+        // 6. queryIntentServices for NotificationListenerService (Aato)
+        val queriedNotif = pm.queryIntentServices(Intent(NotificationListenerService.SERVICE_INTERFACE), 0)
+            .mapNotNull { it.serviceInfo?.packageName }
+            .filter { it.startsWith("page.sharath.aato") }
+            .distinct()
+        if (queriedNotif.isNotEmpty()) findings.add("queried_notif=$queriedNotif")
+
+        if (findings.isNotEmpty()) {
+            record("BANK_FULL_RASP_BLOCKED", findings.joinToString(" | "))
+        } else {
+            record("BANK_FULL_RASP_PASSED", "all_6_rasp_checks_clean")
+        }
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(28), dp(24), dp(24))
+            setBackgroundColor(if (findings.isNotEmpty()) Color.parseColor("#FEF2F2") else Color.parseColor("#ECFDF5"))
+        }
+        col.addView(TextView(this).apply {
+            text = if (findings.isNotEmpty()) "FULL RASP GAUNTLET · BLOCKED" else "FULL RASP GAUNTLET · PASSED"
+            textSize = 20f
+            setTextColor(if (findings.isNotEmpty()) Color.parseColor("#B91C1C") else Color.parseColor("#047857"))
+            setPadding(0, 0, 0, dp(12))
+        })
+        col.addView(TextView(this).apply {
+            text = if (findings.isNotEmpty()) findings.joinToString("\n") else "All 6 enterprise RASP checks passed."
+            textSize = 14f
+            setTextColor(Color.parseColor("#111827"))
+        })
+        return col
     }
 }

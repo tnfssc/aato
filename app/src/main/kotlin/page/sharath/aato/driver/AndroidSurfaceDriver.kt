@@ -37,8 +37,11 @@ class AndroidSurfaceDriver(
     @Volatile
     var cancelled: Boolean = false
 
-    private fun requireA11y(): AatoAccessibilityService =
-        AatoControlManager.ensureConnectedForRun(context)
+    private fun requireA11y(): AatoAccessibilityService {
+        if (AatoControlManager.isDeviceLocked(context)) {
+            throw IllegalStateException("Device is locked — Aato does not operate on the lockscreen.")
+        }
+        return AatoControlManager.ensureConnectedForRun(context)
             ?: throw IllegalStateException(
                 if (app.prefs.bankingPausedByUser) {
                     "Aato Control is paused for banking. Resume it from the notification, Quick Settings, or Settings."
@@ -46,6 +49,7 @@ class AndroidSurfaceDriver(
                     "Aato Control (Accessibility Service) is not enabled. Enable it in Settings."
                 },
             )
+    }
 
     override fun getState(): SurfaceDriver.SurfaceState =
         AatoAccessibilityService.instance?.getCurrentState()

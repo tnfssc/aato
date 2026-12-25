@@ -186,9 +186,15 @@ class AatoPrefs(context: Context) {
     var onDemandControlEnabled: Boolean
         get() = prefs.getBoolean("banking_on_demand_control", false)
         set(v) {
-            prefs.edit().putBoolean("banking_on_demand_control", v).apply()
+            prefs.edit()
+                .putBoolean("banking_on_demand_control", v)
+                .putBoolean("banking_on_demand_explicit", true)
+                .apply()
             bump()
         }
+
+    val onDemandExplicitlyConfigured: Boolean
+        get() = prefs.getBoolean("banking_on_demand_explicit", false)
 
     var hideOverlayInBankingApps: Boolean
         get() = prefs.getBoolean("banking_hide_overlay", true)
@@ -198,10 +204,35 @@ class AatoPrefs(context: Context) {
         }
 
     var autoPauseForBankingApps: Boolean
-        get() = prefs.getBoolean("banking_auto_pause", false)
+        get() = prefs.getBoolean("banking_auto_pause", true)
         set(v) {
             prefs.edit().putBoolean("banking_auto_pause", v).apply()
             bump()
+        }
+
+    /**
+     * When enabled, Banking Safe pause & On-Demand idle also disable Aato's Accessibility and
+     * Notification Listener components in PackageManager (`COMPONENT_ENABLED_STATE_DISABLED`),
+     * hiding them from strict sideload / manifest-component scanners (OCBC, DBS, ENBD X, Zimperium).
+     */
+    var deepBankingShieldEnabled: Boolean
+        get() = prefs.getBoolean("banking_deep_shield", true)
+        set(v) {
+            prefs.edit().putBoolean("banking_deep_shield", v).apply()
+            bump()
+        }
+
+    var pauseNotificationsInBankingSafe: Boolean
+        get() = prefs.getBoolean("banking_pause_notifs", true)
+        set(v) {
+            prefs.edit().putBoolean("banking_pause_notifs", v).apply()
+            bump()
+        }
+
+    var wasNotifListenerEnabledBeforePause: Boolean
+        get() = prefs.getBoolean("banking_notif_was_enabled", false)
+        set(v) {
+            prefs.edit().putBoolean("banking_notif_was_enabled", v).apply()
         }
 
     var bankingPausedByUser: Boolean

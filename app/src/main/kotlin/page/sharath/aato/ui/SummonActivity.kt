@@ -90,6 +90,7 @@ import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoVoiceController
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTheme
@@ -106,6 +107,10 @@ import kotlin.math.roundToInt
 class SummonActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (AatoControlManager.isDeviceLocked(this)) {
+            finish()
+            return
+        }
         overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),

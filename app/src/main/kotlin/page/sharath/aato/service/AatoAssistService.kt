@@ -23,6 +23,10 @@ class AatoAssistSessionService : VoiceInteractionSessionService() {
 class AatoAssistSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        if (AatoControlManager.isDeviceLocked(context)) {
+            hide()
+            return
+        }
         val targetChat = AatoApp.instance.chats.chats.value.firstOrNull { it.pendingAsk }?.id
             ?: AatoApp.instance.chats.activeChatId.value
         if (MainActivity.isForeground) {

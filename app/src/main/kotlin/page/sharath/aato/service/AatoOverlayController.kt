@@ -193,6 +193,8 @@ class AatoOverlayController(
     private var inOwnApp: Boolean? = null
     @Volatile
     private var inProtectedApp: Boolean = false
+    @Volatile
+    private var onLockscreen: Boolean = false
 
     private var activeRunChatId: String = ""
     private var lastStatus = "Working…"
@@ -248,7 +250,31 @@ class AatoOverlayController(
                 dismissCompletionBanner(immediate = true)
                 removeAskViewsImmediate()
             } else {
-                if (isSuspended) return@post
+                if (isSuspended || onLockscreen) return@post
+                if (isActiveSession) {
+                    if (dockView == null) attachDock()
+                    startDotPulse()
+                } else {
+                    restoreAskSurfaceIfPending()
+                    ensureIdleOrbIfAllowed()
+                }
+            }
+        }
+    }
+
+    /**
+     * Immediately detaches and suppresses ALL `TYPE_ACCESSIBILITY_OVERLAY` windows while the
+     * device is on the lockscreen / keyguard.
+     */
+    fun setOnLockscreen(locked: Boolean) {
+        if (onLockscreen == locked) return
+        onLockscreen = locked
+        Log.d("AatoOverlay", "setOnLockscreen=$locked")
+        ui.post {
+            if (locked) {
+                detachAllForSuspendOnMain()
+            } else {
+                if (isSuspended || inOwnApp == true) return@post
                 if (isActiveSession) {
                     if (dockView == null) attachDock()
                     startDotPulse()
@@ -279,7 +305,7 @@ class AatoOverlayController(
                     dismissCompletionBanner(immediate = true)
                 }
             } else {
-                if (!isSuspended && inOwnApp != true && !isActiveSession) {
+                if (!isSuspended && !onLockscreen && inOwnApp != true && !isActiveSession) {
                     ensureIdleOrbIfAllowed()
                 }
             }
@@ -327,7 +353,7 @@ class AatoOverlayController(
             dismissAskOverlay(immediate = false)
             detachOrb(immediate = false)
             detachDismissZone(immediate = true)
-            if (inOwnApp != true && !isSuspended) {
+            if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 if (dockView == null) attachDock()
                 stepBadge?.text = ""
                 crossfadeText(statusTitle, initialStatus)
@@ -400,7 +426,7 @@ class AatoOverlayController(
         ui.post {
             detachDock(immediate = false)
             dismissCompletionBanner(immediate = false)
-            if (inOwnApp != true && !isSuspended) {
+            if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 detachOrb(immediate = false)
                 detachDismissZone(immediate = true)
                 attachAskOverlay(chatId, payload)
@@ -418,7 +444,7 @@ class AatoOverlayController(
         ui.post {
             detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
-            if (inOwnApp != true && !isSuspended) {
+            if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 ensureIdleOrbIfAllowed()
                 showCompletionBanner(chatId, title, body)
             }
@@ -435,18 +461,18 @@ class AatoOverlayController(
         ui.post {
             detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
-            if (inOwnApp != true && !isSuspended) ensureIdleOrbIfAllowed()
+            if (inOwnApp != true && !isSuspended && !onLockscreen) ensureIdleOrbIfAllowed()
             if (drawerRoot != null) refreshDrawerContent()
         }
     }
 
     fun showTapFeedback(x: Float, y: Float, longPress: Boolean = false) {
-        if (inOwnApp == true || isSuspended) return
+        if (inOwnApp == true || isSuspended || onLockscreen) return
         telemetryOverlay.showTap(x, y, longPress)
     }
 
     fun showSwipeFeedback(x1: Float, y1: Float, x2: Float, y2: Float) {
-        if (inOwnApp == true || isSuspended) return
+        if (inOwnApp == true || isSuspended || onLockscreen) return
         telemetryOverlay.showSwipe(x1, y1, x2, y2)
     }
 
@@ -500,7 +526,7 @@ class AatoOverlayController(
         } finally {
             if (suspendDepth.decrementAndGet() == 0) {
                 ui.post {
-                    if (isSuspended || inOwnApp == true) return@post
+                    if (isSuspended || inOwnApp == true || onLockscreen) return@post
                     if (isActiveSession) {
                         val v = dockView
                         val lp = dockLp
@@ -847,14 +873,14 @@ class AatoOverlayController(
     }
 
     private fun ensureIdleOrbIfAllowed() {
-        if (isSuspended || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         if (!AatoApp.instance.prefs.floatingBubbleEnabled) return
         if (orbView == null) attachOrb() else refreshOrbVisual()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
-        if (orbView != null || isSuspended || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (orbView != null || isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         val size = px(52)
         val hasPendingAsk = activeAskPayload != null || AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         orbTucked = false
@@ -1252,7 +1278,7 @@ class AatoOverlayController(
             if (dockView?.isAttachedToWindow == true) return
             dockView = null
         }
-        if (inOwnApp == true || !isActiveSession || isSuspended) return
+        if (inOwnApp == true || !isActiveSession || isSuspended || onLockscreen) return
 
         val sw = screenWidthPx()
         val capsuleW = computeDockCapsuleWidth(sw)
@@ -1573,7 +1599,7 @@ class AatoOverlayController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachMinimizedTakeoverPill(chatId: String) {
-        if (askMinPill != null || inOwnApp == true || isActiveSession || isSuspended) return
+        if (askMinPill != null || inOwnApp == true || isActiveSession || isSuspended || onLockscreen) return
 
         val pill = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1684,7 +1710,7 @@ class AatoOverlayController(
     @SuppressLint("ClickableViewAccessibility")
     private fun attachAskOverlay(chatId: String, payload: AgentSession.AskPayload) {
         removeAskViewsImmediate()
-        if (inOwnApp == true || isActiveSession || isSuspended) return
+        if (inOwnApp == true || isActiveSession || isSuspended || onLockscreen) return
 
         val isTakeover = payload.mode == AgentSession.AskMode.TAKEOVER
         val wrap = LinearLayout(service).apply {
@@ -2140,6 +2166,7 @@ class AatoOverlayController(
     @SuppressLint("ClickableViewAccessibility")
     fun openFloatingChatDrawer(chatId: String, focusInput: Boolean = false) {
         ui.post {
+            if (onLockscreen || AatoControlManager.isDeviceLocked(service)) return@post
             if (drawerRoot != null) {
                 drawerSelectedChatId = chatId
                 refreshDrawerContent()
@@ -3309,7 +3336,7 @@ class AatoOverlayController(
     @SuppressLint("ClickableViewAccessibility")
     private fun showCompletionBanner(chatId: String, title: String, body: String) {
         dismissCompletionBanner(immediate = true)
-        if (inOwnApp == true || inProtectedApp || isSuspended) return
+        if (inOwnApp == true || inProtectedApp || isSuspended || onLockscreen) return
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL

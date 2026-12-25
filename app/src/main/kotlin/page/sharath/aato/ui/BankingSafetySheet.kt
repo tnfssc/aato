@@ -7,10 +7,8 @@ import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +59,8 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.core.BankingAppMatcher
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
+import page.sharath.aato.service.AatoNotificationListener
+import page.sharath.aato.service.BankingDiagnostics
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
@@ -73,7 +74,7 @@ private data class InstalledAppEntry(
 
 /**
  * Bone-crafted Banking Compatibility sheet giving users full control over how Aato behaves
- * alongside strict banking, UPI, and payment apps.
+ * alongside strict banking, UPI, payment, and RASP-hardened apps — plus live device preflight checks.
  */
 @Composable
 fun BankingSafetySheet(
@@ -90,9 +91,11 @@ fun BankingSafetySheet(
 
     val prefsVersion by app.prefs.version.collectAsState()
     val a11yConnected by AatoAccessibilityService.connected.collectAsState()
+    val notifConnected by AatoNotificationListener.connected.collectAsState()
     val liveState by app.liveState.collectAsState()
 
     var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
+    var diagRefreshTick by remember { mutableIntStateOf(0) }
     var copiedCmd by remember { mutableStateOf(false) }
     var appQuery by remember { mutableStateOf("") }
     var showAllApps by remember { mutableStateOf(false) }
@@ -101,16 +104,23 @@ fun BankingSafetySheet(
     val onDemandEnabled = remember(prefsVersion) { app.prefs.onDemandControlEnabled }
     val hideOverlay = remember(prefsVersion) { app.prefs.hideOverlayInBankingApps }
     val autoPause = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
+    val deepShield = remember(prefsVersion) { app.prefs.deepBankingShieldEnabled }
+    val pauseNotifs = remember(prefsVersion) { app.prefs.pauseNotificationsInBankingSafe }
     val pausedByUser = remember(prefsVersion) { app.prefs.bankingPausedByUser }
     val extraPackages = remember(prefsVersion) { app.prefs.bankingExtraPackages }
     val excludedPackages = remember(prefsVersion) { app.prefs.bankingExcludedPackages }
 
     val adbCommand = remember(ctx.packageName) { AatoControlManager.adbGrantCommand(ctx) }
 
+    val diagReport = remember(a11yConnected, notifConnected, prefsVersion, diagRefreshTick) {
+        BankingDiagnostics.scan(ctx)
+    }
+
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                diagRefreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -150,7 +160,10 @@ fun BankingSafetySheet(
     }
 
     val onDemandActive = onDemandEnabled && hasSecureSettings
-    val bankingSafeNow = !a11yConnected
+    val a11yCompVisible = remember(a11yConnected, prefsVersion, diagRefreshTick) {
+        AatoControlManager.isAccessibilityComponentEnabled(ctx)
+    }
+    val bankingSafeNow = !a11yConnected && (!deepShield || !a11yCompVisible)
 
     val statusDotColor by animateColorAsState(
         targetValue = when {
@@ -163,24 +176,24 @@ fun BankingSafetySheet(
     )
 
     val statusHeadline = when {
-        onDemandActive && !a11yConnected -> "On-demand · Banking safe"
+        onDemandActive && !a11yConnected -> "On-demand · Hidden & safe"
         onDemandActive && a11yConnected -> "On-demand · Active for task"
-        !a11yConnected && pausedByUser -> "Paused · Banking safe"
+        bankingSafeNow -> "Banking Safe · Hidden"
         !a11yConnected -> "Screen Control off"
-        else -> "Screen Control always on"
+        else -> "Screen Control active"
     }
 
     val statusDetail = when {
         onDemandActive && !a11yConnected ->
-            "Accessibility is off while idle. Banking apps open cleanly and Aato turns it on only when needed."
+            "Accessibility is off and hidden while idle. Banking apps open cleanly and Aato turns it on only during active screen tasks."
         onDemandActive && a11yConnected ->
-            "Will turn Accessibility back off automatically as soon as the current task finishes."
-        !a11yConnected && pausedByUser ->
-            "Accessibility is off so strict banking apps can open. Resume whenever you want Aato to control apps."
+            "Will disable and hide Accessibility automatically as soon as the current task finishes."
+        bankingSafeNow ->
+            "Aato's Accessibility and Notification components are off & hidden from installed-service scanners. Tap Resume when done banking."
         !a11yConnected ->
-            "Strict banking apps won't see an active Accessibility Service."
+            "Accessibility is off. Tap Banking Safe below to also hide manifest components from strict sideload scanners."
         else ->
-            "Some banking apps block launch while any third-party Accessibility Service is enabled. Pause before banking or enable On-demand mode."
+            "Strict banking apps block launch while any third-party Accessibility Service is enabled or visible. Tap Banking Safe before opening your bank, or enable On-demand mode."
     }
 
     val protectedAppsCount = remember(installedApps, extraPackages, excludedPackages) {
@@ -230,14 +243,14 @@ fun BankingSafetySheet(
                     color = AatoColors.Ink,
                 )
                 Text(
-                    text = "Keep banking & UPI apps opening cleanly",
+                    text = "Full-class banking, RASP & lockscreen shield",
                     style = AatoTypography.bodySmall,
                     color = AatoColors.SubInk,
                 )
             }
         }
 
-        // Card 1 — Live Status + One-Tap Pause / Resume
+        // Card 1 — Live Status + One-Tap Banking Safe / Resume
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -271,6 +284,7 @@ fun BankingSafetySheet(
                 color = AatoColors.SubInk,
             )
 
+            val canActivateBankingSafe = a11yConnected || (deepShield && a11yCompVisible)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -278,36 +292,111 @@ fun BankingSafetySheet(
                     .testTag("aato_banking_pause_toggle")
                     .boneSurface(
                         shape = RoundedCornerShape(14.dp),
-                        background = if (a11yConnected) AatoColors.Primary else AatoColors.SurfaceRaised,
-                        border = if (a11yConnected) AatoColors.Primary else AatoColors.SurfaceBorder,
+                        background = if (canActivateBankingSafe) AatoColors.Primary else AatoColors.SurfaceRaised,
+                        border = if (canActivateBankingSafe) AatoColors.Primary else AatoColors.SurfaceBorder,
                     )
                     .aatoPress(pressedScale = 0.97f, haptic = true) {
-                        if (a11yConnected) {
+                        if (canActivateBankingSafe) {
                             AatoHaptics.confirm(view)
                             AatoControlManager.pauseForBanking(ctx)
                         } else {
                             AatoHaptics.tick(view)
                             AatoControlManager.resumeControl(ctx)
                         }
+                        diagRefreshTick++
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = when {
-                        a11yConnected -> "Pause Screen Control for banking"
+                        canActivateBankingSafe -> "Enable Banking Safe (Hide & Pause)"
                         hasSecureSettings -> "Resume Screen Control"
-                        else -> "Re-enable in Accessibility Settings"
+                        else -> "Restore & Re-enable Control"
                     },
                     style = AatoTypography.labelLarge.copy(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
-                    color = if (a11yConnected) AatoColors.OnPrimary else AatoColors.Ink,
+                    color = if (canActivateBankingSafe) AatoColors.OnPrimary else AatoColors.Ink,
                 )
             }
         }
 
-        // Section 2 — ON-DEMAND CONTROL (Best Fix via WRITE_SECURE_SETTINGS)
+        // Section 2 — LIVE PREFLIGHT DIAGNOSTICS
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                BankingSectionLabel(
+                    when {
+                        diagReport.blockerCount > 0 -> "DEVICE PREFLIGHT · ${diagReport.blockerCount} BLOCKER"
+                        diagReport.warningCount > 0 -> "DEVICE PREFLIGHT · ${diagReport.warningCount} NOTICE"
+                        else -> "DEVICE PREFLIGHT · ALL CLEAR"
+                    },
+                )
+                Text(
+                    text = "Rescan",
+                    style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
+                    color = AatoColors.Primary,
+                    modifier = Modifier
+                        .aatoPress(pressedScale = 0.94f, haptic = true) {
+                            hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                            diagRefreshTick++
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .boneSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        background = AatoColors.Surface,
+                        border = AatoColors.SurfaceBorder,
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                diagReport.items.forEachIndexed { idx, item ->
+                    if (idx > 0) {
+                        AatoHairlineDivider(startInset = 18.dp, endInset = 0.dp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val dot = when (item.severity) {
+                            BankingDiagnostics.Severity.PASS -> AatoColors.Emerald
+                            BankingDiagnostics.Severity.WARN -> AatoColors.Amber
+                            BankingDiagnostics.Severity.FAIL -> AatoColors.Danger
+                        }
+                        AatoPulsingDot(color = dot, pulsing = false, size = 7.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = AatoTypography.labelLarge.copy(fontSize = 13.sp),
+                                color = AatoColors.Ink,
+                            )
+                            Text(
+                                text = item.detail,
+                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                                color = AatoColors.SubInk,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3 — ON-DEMAND CONTROL (Best Fix via WRITE_SECURE_SETTINGS)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BankingSectionLabel("ON-DEMAND SCREEN CONTROL")
             Column(
@@ -336,6 +425,7 @@ fun BankingSafetySheet(
                             } else {
                                 AatoControlManager.enableServiceViaSecureSettings(ctx)
                             }
+                            diagRefreshTick++
                         }
                         .testTag("aato_toggle_on_demand_control"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -351,9 +441,9 @@ fun BankingSafetySheet(
                         )
                         Text(
                             text = if (onDemandActive) {
-                                "Accessibility stays off while idle · all banking apps work"
+                                "Accessibility stays off & hidden while idle · all banking apps work"
                             } else {
-                                "Keeps Accessibility completely off until Aato runs a screen command"
+                                "Keeps Accessibility completely off & hidden until Aato runs a screen command"
                             },
                             style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = AatoColors.SubInk,
@@ -374,6 +464,7 @@ fun BankingSafetySheet(
                             } else {
                                 AatoControlManager.enableServiceViaSecureSettings(ctx)
                             }
+                            diagRefreshTick++
                         },
                     )
                 }
@@ -385,7 +476,7 @@ fun BankingSafetySheet(
                     ) {
                         CheckIcon(color = AatoColors.Emerald, size = 14.dp)
                         Text(
-                            text = "Auto-toggle permission granted · survives reboots",
+                            text = "Auto-toggle permission granted · works with USB Debugging off",
                             style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = AatoColors.Emerald,
                         )
@@ -393,7 +484,7 @@ fun BankingSafetySheet(
                 } else {
                     AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
                     Text(
-                        text = "One-time setup (ADB or Shizuku): grant WRITE_SECURE_SETTINGS so Aato can turn Screen Control off automatically while idle. Persists across reboots — USB Debugging can be turned back off afterward.",
+                        text = "One-time setup (ADB or Shizuku): grant WRITE_SECURE_SETTINGS so Aato automatically turns Screen Control off & hides it while idle. Persists across reboots — turn Developer Options & USB Debugging back off afterward.",
                         style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                         color = AatoColors.SubInk,
                     )
@@ -436,7 +527,7 @@ fun BankingSafetySheet(
             }
         }
 
-        // Section 3 — AUTOMATIC PROTECTIONS (Zero-ADB)
+        // Section 4 — AUTOMATIC PROTECTIONS (Zero-ADB)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BankingSectionLabel("AUTOMATIC PROTECTIONS")
             Column(
@@ -449,8 +540,34 @@ fun BankingSafetySheet(
                     ),
             ) {
                 BankingToggleRow(
+                    title = "Deep component hiding",
+                    subtitle = "Hides Accessibility & Notification service components from strict sideload scanners while paused or idle",
+                    checked = deepShield,
+                    onToggle = {
+                        val next = !deepShield
+                        app.prefs.deepBankingShieldEnabled = next
+                        if (!next) {
+                            AatoControlManager.ensureAccessibilityComponentEnabled(ctx)
+                            AatoControlManager.ensureNotificationComponentEnabled(ctx)
+                        }
+                        diagRefreshTick++
+                    },
+                    modifier = Modifier.testTag("aato_toggle_deep_shield"),
+                )
+                AatoHairlineDivider(startInset = 14.dp)
+                BankingToggleRow(
+                    title = "Pause Notification Listener too",
+                    subtitle = "Unbinds Notification Ledger in Banking Safe so banks don't flag notification access",
+                    checked = pauseNotifs,
+                    onToggle = {
+                        app.prefs.pauseNotificationsInBankingSafe = !pauseNotifs
+                    },
+                    modifier = Modifier.testTag("aato_toggle_pause_notifs"),
+                )
+                AatoHairlineDivider(startInset = 14.dp)
+                BankingToggleRow(
                     title = "Hide floating orb in banking apps",
-                    subtitle = "Removes overlays over protected apps to prevent obscured-touch blocks",
+                    subtitle = "Removes overlays over protected apps & lockscreen to prevent obscured-touch blocks",
                     checked = hideOverlay,
                     onToggle = {
                         val next = !hideOverlay
@@ -463,8 +580,8 @@ fun BankingSafetySheet(
                 )
                 AatoHairlineDivider(startInset = 14.dp)
                 BankingToggleRow(
-                    title = "Auto-pause Control on banking apps",
-                    subtitle = "Automatically turns off Screen Control when you open a protected app",
+                    title = "Auto-pause on banking apps",
+                    subtitle = "Automatically enables Banking Safe when you open a protected financial app",
                     checked = autoPause,
                     onToggle = {
                         app.prefs.autoPauseForBankingApps = !autoPause
@@ -474,7 +591,7 @@ fun BankingSafetySheet(
             }
         }
 
-        // Section 4 — PROTECTED APPS
+        // Section 5 — PROTECTED APPS
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -503,7 +620,6 @@ fun BankingSafetySheet(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Search installed apps
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -646,7 +762,7 @@ fun BankingSafetySheet(
             }
         }
 
-        // Compact tip card for Quick Settings tile & idle flag hygiene
+        // Compact transparent note covering Quick Settings tile + lockscreen + sideload RASP edge case
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -659,12 +775,17 @@ fun BankingSafetySheet(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "Quick tip · Banking Safe tile",
+                text = "Lockscreen & strict RASP note",
                 style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = AatoColors.Ink,
             )
             Text(
-                text = "Add the \"Banking Safe\" tile to Android Quick Settings to pause or resume Screen Control in one tap from anywhere. While idle, Aato also drops key-filtering and deep-inspection flags automatically.",
+                text = buildString {
+                    append("Aato never runs overlays or screen actions on the lockscreen. Add the \"Banking Safe\" tile to Quick Settings for 1-tap hide/resume.")
+                    if (diagReport.aatoSideloaded) {
+                        append(" Note: Aato was sideloaded — if a bank still blocks even when every Preflight check above is green, that bank scans disabled APK manifests across sideloaded packages.")
+                    }
+                },
                 style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp, fontFeatureSettings = TABULAR_NUMS),
                 color = AatoColors.SubInk,
             )

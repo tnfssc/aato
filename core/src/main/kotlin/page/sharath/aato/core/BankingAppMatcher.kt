@@ -3,17 +3,53 @@ package page.sharath.aato.core
 import java.util.Locale
 
 /**
- * Pure-JVM matcher identifying banking, UPI, payment, brokerage, and digital wallet apps that
- * commonly block or restrict users when an active Accessibility Service or floating overlay is present.
+ * Pure-JVM matcher identifying the full class of financial, banking, UPI, payment, brokerage,
+ * government digital-ID, and authenticator/wallet apps that commonly restrict Accessibility
+ * Services or floating overlays.
  *
- * Used strictly for Banking Compatibility protections (auto-hiding the floating orb and optional
- * auto-pausing of Screen Control) — never to override explicit user agent commands.
+ * Used strictly for Banking Compatibility protections (auto-hiding overlays, auto-pausing
+ * sensitive services, and protected-app detection) — never to override explicit user agent actions.
  */
 object BankingAppMatcher {
 
-    /** Known exact packages & prefixes across India, UAE/MENA, UK, EU, US, APAC, and global wallets. */
+    /** Known exact packages & prefixes across MENA, India, APAC, UK, EU, US, and LATAM. */
     private val KNOWN_EXACT_OR_PREFIXES: Set<String> = setOf(
-        // India banking & UPI
+        // UAE & MENA banking, fintech, wallets & gov ID
+        "com.emiratesnbd.android",
+        "com.emiratesnbd",
+        "com.enbd",
+        "ae.enbd",
+        "com.adcb",
+        "com.mashreq",
+        "ae.wio",
+        "com.wio",
+        "com.fab",
+        "ae.fab",
+        "com.dib",
+        "ae.dib",
+        "com.adib",
+        "com.rakbank",
+        "com.cbd",
+        "com.alhilalbank",
+        "com.eib",
+        "com.emiratesislamic",
+        "com.liv",
+        "com.sib",
+        "com.nbf",
+        "ae.uaepass",
+        "ae.gov.icp",
+        "com.stcpay",
+        "com.alrajhibank",
+        "com.alahli",
+        "com.snb",
+        "com.qnb",
+        "com.cbq",
+        "com.tabby",
+        "co.tamara",
+        "com.payit",
+        "com.etisalat.wallet",
+        "com.eand.money",
+        // India banking, UPI, brokerage & gov ID
         "com.snapwork.hdfc",
         "com.hdfcbank",
         "com.csam.icici.bank.imobile",
@@ -48,30 +84,7 @@ object BankingAppMatcher {
         "com.jupiter.money",
         "com.epifi.paisa",
         "com.slice",
-        // UAE & MENA banking / fintech
-        "com.emiratesnbd",
-        "com.enbd",
-        "com.adcb",
-        "com.mashreq",
-        "ae.wio",
-        "com.wio",
-        "com.fab",
-        "ae.fab",
-        "com.dib",
-        "ae.dib",
-        "com.adib",
-        "com.rakbank",
-        "com.cbd",
-        "com.alhilalbank",
-        "com.eib",
-        "com.liv",
-        "ae.uaepass",
-        "com.stcpay",
-        "com.alrajhibank",
-        "com.alahli",
-        "com.snb",
-        "com.qnb",
-        "com.cbq",
+        "com.digilocker.android",
         // UK & Europe banking / fintech
         "com.revolut.revolut",
         "co.uk.getmondo", // Monzo
@@ -127,11 +140,15 @@ object BankingAppMatcher {
         "com.mercadopago.wallet",
         "com.itau",
         "com.bradesco",
-        // APAC banking / wallets
+        // APAC banking, wallets & gov ID (Singapore MAS-regulated banks, MY, TH, AU, KR, PH)
         "com.dbs",
         "com.ocbc",
         "com.uob",
         "com.posb",
+        "sg.gov.ndi.singpass",
+        "com.trustbank",
+        "com.gxs",
+        "com.maribank",
         "com.scb",
         "com.kasikorn",
         "com.bbl",
@@ -154,9 +171,13 @@ object BankingAppMatcher {
         "app.phantom",
         "com.kraken.invest.app",
         "com.ledger.live",
-        // Google Wallet / Samsung Pay
+        // System wallets & authenticators
         "com.google.android.apps.walletnfcrel",
         "com.samsung.android.spay",
+        "com.google.android.apps.authenticator2",
+        "com.azure.authenticator",
+        "com.authy.authy",
+        "com.duosecurity.duomobile",
     )
 
     private val FALSE_POSITIVE_SUBSTRINGS = listOf(
@@ -169,9 +190,12 @@ object BankingAppMatcher {
         "imagebank",
         "wallpaper",
         "game",
+        "paywall",
+        "playback",
+        "player",
     )
 
-    /** Segment tokens strongly indicative of a banking/financial app package name. */
+    /** Segment tokens strongly indicative of banking, finance, payment, wallet, or gov-ID apps. */
     private val PACKAGE_SEGMENT_TOKENS = setOf(
         "bank",
         "banking",
@@ -186,6 +210,15 @@ object BankingAppMatcher {
         "upi",
         "neobank",
         "finbank",
+        "fintech",
+        "enbd",
+        "enbdx",
+        "ocbc",
+        "dbs",
+        "uob",
+        "singpass",
+        "uaepass",
+        "authenticator",
     )
 
     private val PACKAGE_SUBSTRING_SIGNALS = listOf(
@@ -198,6 +231,7 @@ object BankingAppMatcher {
         "citimobile",
         "wellsfargo",
         "emiratesnbd",
+        "emiratesislamic",
         "hdfcbank",
         "icicibank",
         "kotakbank",
@@ -218,15 +252,39 @@ object BankingAppMatcher {
         "commbank",
         "kakaobank",
         "revolut",
+        "alrajhi",
+        "mashreq",
+        "rakbank",
+        "alhilal",
+        "creditunion",
     )
 
-    fun isBuiltInMatch(packageName: String, appLabel: String = ""): Boolean {
+    private val LABEL_BANKING_WORDS = setOf(
+        "bank",
+        "banking",
+        "netbanking",
+        "upi",
+        "enbd",
+        "enbdx",
+        "wallet",
+        "pay",
+        "authenticator",
+        "uaepass",
+        "singpass",
+    )
+
+    fun isBuiltInMatch(
+        packageName: String,
+        appLabel: String = "",
+        isFinanceCategory: Boolean = false,
+    ): Boolean {
         val pkg = packageName.trim().lowercase(Locale.ROOT)
         if (pkg.isEmpty()) return false
         if (pkg.startsWith("com.android.") || pkg == "android" || pkg.startsWith("page.sharath.aato")) {
             return false
         }
         if (FALSE_POSITIVE_SUBSTRINGS.any { pkg.contains(it) }) return false
+        if (isFinanceCategory) return true
 
         for (known in KNOWN_EXACT_OR_PREFIXES) {
             val k = known.lowercase(Locale.ROOT)
@@ -241,7 +299,7 @@ object BankingAppMatcher {
         val lbl = appLabel.trim().lowercase(Locale.ROOT)
         if (lbl.isNotEmpty() && FALSE_POSITIVE_SUBSTRINGS.none { lbl.contains(it) }) {
             val words = lbl.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-            if (words.any { it == "bank" || it == "banking" || it == "netbanking" || it == "upi" }) {
+            if (words.any { it in LABEL_BANKING_WORDS }) {
                 return true
             }
         }
@@ -253,11 +311,12 @@ object BankingAppMatcher {
         appLabel: String = "",
         extraProtected: Set<String> = emptySet(),
         excluded: Set<String> = emptySet(),
+        isFinanceCategory: Boolean = false,
     ): Boolean {
         val pkg = packageName.trim().lowercase(Locale.ROOT)
         if (pkg.isEmpty()) return false
         if (excluded.any { it.trim().equals(pkg, ignoreCase = true) }) return false
         if (extraProtected.any { it.trim().equals(pkg, ignoreCase = true) }) return true
-        return isBuiltInMatch(pkg, appLabel)
+        return isBuiltInMatch(pkg, appLabel, isFinanceCategory)
     }
 }

@@ -89,6 +89,7 @@ import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoShapes
@@ -169,6 +170,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        val prefs = AatoApp.instance.prefs
+        if (!prefs.bankingPausedByUser && !prefs.onDemandControlEnabled) {
+            AatoControlManager.ensureAccessibilityComponentEnabled(this)
+            AatoControlManager.ensureNotificationComponentEnabled(this)
+        }
         AatoAccessibilityService.instance?.overlay?.setInOwnApp(true)
         AatoAgentService.cancelChatNotification(this, AatoApp.instance.chats.activeChatId.value)
     }

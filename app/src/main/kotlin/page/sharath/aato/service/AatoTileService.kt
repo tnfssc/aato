@@ -35,6 +35,14 @@ class AatoTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked || AatoControlManager.isDeviceLocked(this)) {
+            unlockAndRun { handleTileClickUnlocked() }
+            return
+        }
+        handleTileClickUnlocked()
+    }
+
+    private fun handleTileClickUnlocked() {
         val a11y = AatoAccessibilityService.instance
         if (a11y != null) {
             runCatching { a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }
