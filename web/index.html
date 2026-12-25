@@ -200,7 +200,7 @@
         </a>
       </div>
       <nav aria-label="Primary" class="flex items-center gap-1 sm:gap-2">
-        <a href="#film" class="btn btn-ghost btn-sm font-normal text-[#575d6b] hover:text-base-content">Film</a>
+        <a href="#demo" class="btn btn-ghost btn-sm font-normal text-[#575d6b] hover:text-base-content">Demo</a>
         <a href="#capabilities" class="btn btn-ghost btn-sm font-normal text-[#575d6b] hover:text-base-content">Features</a>
         <a href="#trust" class="btn btn-ghost btn-sm hidden font-normal text-[#575d6b] hover:text-base-content sm:inline-flex">Trust</a>
         <a href="#pricing" class="btn btn-ghost btn-sm hidden font-normal text-[#575d6b] hover:text-base-content sm:inline-flex">Pricing</a>
@@ -218,8 +218,8 @@
 
   <main class="mx-auto max-w-[1120px] px-5 sm:px-8">
 
-    <!-- Hero: Direct statement + Live Interactive Aato Phone Simulator -->
-    <section class="grid items-center gap-12 pt-12 pb-20 lg:grid-cols-12 lg:gap-10 lg:pt-16 lg:pb-24">
+    <!-- Hero: Direct statement + 1:1 Launch Video -->
+    <section id="film" class="grid items-center gap-12 pt-12 pb-20 lg:grid-cols-12 lg:gap-10 lg:pt-16 lg:pb-24">
 
       <!-- Left: Headline + Downloads -->
       <div class="lg:col-span-6 lg:pr-4">
@@ -255,16 +255,45 @@
             Stable &amp; Nightly
           </a>
           <span class="mx-1.5 opacity-40">·</span>
-          <a href="#film"
+          <a href="#demo"
              class="underline decoration-base-content/25 underline-offset-4 transition-colors hover:text-base-content hover:decoration-base-content">
-            Watch launch film
+            Try interactive demo
           </a>
         </p>
       </div>
 
-      <!-- Right: Live Interactive Aato Phone Simulator -->
+      <!-- Right: 1:1 Launch Video -->
       <div class="flex flex-col items-center lg:col-span-6 lg:items-end">
-        <div id="phone-demo-root" class="flex flex-col items-center">
+        <div class="w-full max-w-[520px] overflow-hidden rounded-[28px] border border-[#dde0e7] bg-[#060609] shadow-xl">
+          <video class="block aspect-square w-full" controls autoplay muted loop playsinline preload="metadata" poster="poster.jpg">
+            <source src="demo.mp4" type="video/mp4" />
+          </video>
+        </div>
+        <div class="mt-3 flex w-full max-w-[520px] items-center justify-between px-1 text-xs text-[#575d6b]">
+          <span>32s launch demo · unmute for audio</span>
+          <a href="demo.mp4" download="aato-launch-1x1.mp4"
+             class="font-medium text-base-content underline decoration-base-content/25 underline-offset-4 hover:decoration-base-content">
+            Download MP4
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Prototype Section (below video, strictly centered with fixed width so it never shifts) -->
+    <section id="demo" class="border-t border-[#e2e5ec] py-14 lg:py-20">
+      <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
+            Try it yourself.
+          </h2>
+          <p class="mt-3 max-w-[52ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
+            Tap the emerald Voice Chat button, run a Splitwise task with ask() approvals, swipe sideways for Chats &amp; Brain, or press the hardware Volume-Down kill switch on the right bezel.
+          </p>
+        </div>
+      </div>
+
+      <div class="mt-10 flex flex-col items-center">
+        <div id="phone-demo-root" class="mx-auto flex w-full max-w-[360px] flex-col items-center">
           <div class="phone-chassis relative w-[332px] rounded-[48px] p-[10px] select-none sm:w-[360px]">
             <!-- Power button -->
             <span aria-hidden="true" class="absolute -right-[2px] top-[124px] h-12 w-[3px] rounded-r bg-[#2b2d34]"></span>
@@ -585,8 +614,8 @@
             </div>
           </div>
 
-          <!-- Tactile Demo Controls -->
-          <div class="mt-5 flex flex-col items-center gap-2.5">
+          <!-- Tactile Demo Controls (fixed width & reserved status height prevent any layout shift) -->
+          <div class="mt-5 flex w-full flex-col items-center gap-2.5">
             <div class="join rounded-full border border-[#dde0e7] bg-base-200 p-1 shadow-xs" role="group" aria-label="Try Aato flows">
               <button type="button" data-demo="voice" class="btn btn-xs join-item rounded-full border-0 bg-transparent px-3 font-medium text-[#059669] hover:bg-base-100 hover:text-[#047857]">
                 Live voice
@@ -601,37 +630,14 @@
                 Kill switch
               </button>
             </div>
-            <div class="flex items-center gap-2 text-center text-xs text-[#575d6b]">
-              <p id="demo-status">Try it — type a prompt, swipe sideways for Chats/Brain, or hit the Volume-Down button.</p>
+            <div class="flex min-h-[2.75rem] w-full items-start justify-center gap-2 text-center text-xs leading-relaxed text-[#575d6b]">
+              <p id="demo-status" class="max-w-[340px]">Try it — type a prompt, swipe sideways for Chats/Brain, or hit the Volume-Down button.</p>
               <button type="button" id="replay-demo-btn" class="hidden shrink-0 font-medium text-base-content underline decoration-base-content/30 underline-offset-3 hover:decoration-base-content">
                 Replay
               </button>
             </div>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- 30-Second Launch Film -->
-    <section id="film" class="border-t border-[#e2e5ec] py-14 lg:py-20">
-      <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div>
-          <h2 class="font-display text-3xl font-semibold leading-[1.1] tracking-[-0.025em] text-base-content sm:text-[2.15rem]">
-            See it in motion.
-          </h2>
-          <p class="mt-3 max-w-[52ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
-            32 seconds of Aato in 1:1 — always-open Live Voice Chat with Silero VAD &amp; Moonshine/Parakeet, floating Markdown Answer Cards, live screen control, ask() approvals, Volume-Down kill switch, and single-CLI MCP.
-          </p>
-        </div>
-        <a href="demo.mp4" download="aato-launch-1x1.mp4"
-           class="btn btn-sm self-start border border-[#dde0e7] bg-base-200 font-medium text-base-content hover:border-base-content/25 sm:self-auto">
-          Download 1:1 MP4
-        </a>
-      </div>
-      <div class="mx-auto mt-7 max-w-[680px] overflow-hidden rounded-[26px] border border-[#dde0e7] bg-[#060609] shadow-lg">
-        <video class="block aspect-square w-full" controls playsinline preload="metadata" poster="poster.jpg">
-          <source src="demo.mp4" type="video/mp4" />
-        </video>
       </div>
     </section>
 
@@ -1498,7 +1504,19 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
       resetChat(true);
       renderMcpToggle();
       renderChannel("stable", false);
-      setTimeout(() => startAutoplay(), 550);
+      if ("IntersectionObserver" in window) {
+        let startedOnce = false;
+        const obs = new IntersectionObserver((entries) => {
+          if (!startedOnce && entries.some((e) => e.isIntersecting)) {
+            startedOnce = true;
+            obs.disconnect();
+            setTimeout(() => startAutoplay(), 350);
+          }
+        }, { threshold: 0.35 });
+        obs.observe(demoRoot);
+      } else {
+        setTimeout(() => startAutoplay(), 550);
+      }
     })();
   </script>
 </body>
