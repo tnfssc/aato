@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import page.sharath.aato.core.AgentSession
+import page.sharath.aato.core.AsrClient
 import page.sharath.aato.core.MemoryStore
 import page.sharath.aato.core.PolicyGuard
 import page.sharath.aato.core.ProviderClient
@@ -13,6 +14,8 @@ import page.sharath.aato.data.AatoPrefs
 import page.sharath.aato.data.ChatStore
 import page.sharath.aato.data.NotificationLedger
 import page.sharath.aato.service.AatoControlManager
+import page.sharath.aato.service.LocalAsrModelManager
+import page.sharath.aato.service.LocalSherpaAsrEngine
 import page.sharath.aato.service.RoutineScheduler
 import java.io.File
 
@@ -30,6 +33,12 @@ class AatoApp : Application() {
     lateinit var chats: ChatStore
         private set
     lateinit var providerClient: ProviderClient
+        private set
+    lateinit var asrClient: AsrClient
+        private set
+    lateinit var localAsrModels: LocalAsrModelManager
+        private set
+    lateinit var localAsrEngine: LocalSherpaAsrEngine
         private set
 
     data class LiveRunState(
@@ -96,6 +105,9 @@ class AatoApp : Application() {
         routines = RoutineStore(File(memDir, "routines.json"))
         chats = ChatStore(filesDir)
         providerClient = ProviderClient()
+        asrClient = AsrClient()
+        localAsrModels = LocalAsrModelManager(this)
+        localAsrEngine = LocalSherpaAsrEngine(localAsrModels)
         runCatching { RoutineScheduler.sync(this) }
         runCatching { AatoControlManager.syncNotificationListenerBinding(this) }
     }

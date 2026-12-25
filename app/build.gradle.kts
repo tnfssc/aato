@@ -49,6 +49,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -57,6 +60,9 @@ android {
         debug {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
         }
     }
 
@@ -105,4 +111,8 @@ dependencies {
     // Optional on-device Shizuku integration for 1-tap WRITE_SECURE_SETTINGS grant (no PC needed)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // On-device high-accuracy neural ASR runtime (Parakeet TDT 0.6B / Moonshine via sherpa-onnx)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.k2fsa.sherpa:sherpa-onnx:2.0.4@aar")
 }

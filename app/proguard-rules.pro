@@ -13,3 +13,7 @@
 -keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
 -dontwarn org.json.**
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn okhttp3.**
+-dontwarn okio.**

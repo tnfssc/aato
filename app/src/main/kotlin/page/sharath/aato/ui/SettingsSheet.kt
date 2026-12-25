@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.BuildConfig
+import page.sharath.aato.core.AsrClient
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
@@ -92,6 +93,7 @@ import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.service.AatoUpdater
+import page.sharath.aato.service.LocalAsrModelManager
 import page.sharath.aato.ui.theme.AatoAccent
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
@@ -144,6 +146,7 @@ fun SettingsSheet(
     onOpenModelPicker: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenBanking: () -> Unit = {},
+    onOpenVoiceAsr: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -194,6 +197,17 @@ fun SettingsSheet(
     val hideOrbBanking = remember(prefsVersion) { app.prefs.hideOverlayInBankingApps }
     val autoPauseBanking = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
     val bankingPausedByUser = remember(prefsVersion) { app.prefs.bankingPausedByUser }
+    val asrEngine = remember(prefsVersion) { app.prefs.asrEngine }
+    val asrLocalModelId = remember(prefsVersion) { app.prefs.asrLocalModelId }
+    val localAsrCatalogVer by app.localAsrModels.catalogVersion.collectAsState()
+    val asrReady = remember(asrEngine, asrLocalModelId, prefsVersion, localAsrCatalogVer) {
+        when (asrEngine) {
+            AsrClient.ENGINE_LOCAL_SHERPA -> app.localAsrModels.isInstalled(asrLocalModelId)
+            AsrClient.ENGINE_SYSTEM -> true
+            AsrClient.ENGINE_CUSTOM -> app.prefs.asrCustomBaseUrl.isNotBlank()
+            else -> app.prefs.getAsrApiKey(asrEngine).isNotBlank()
+        }
+    }
     var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
     var notifAccessGranted by remember {
         mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
@@ -916,6 +930,29 @@ fun SettingsSheet(
                         border = AatoColors.SurfaceBorder,
                     ),
             ) {
+                SystemActionRow(
+                    title = "Voice & Live ASR",
+                    subtitle = when {
+                        asrEngine == AsrClient.ENGINE_LOCAL_SHERPA && asrReady ->
+                            "${LocalAsrModelManager.specFor(asrLocalModelId).name} · On-device neural ASR"
+                        asrEngine == AsrClient.ENGINE_LOCAL_SHERPA ->
+                            "Download Parakeet 0.6B or pick OpenAI Live / Groq Turbo"
+                        asrReady ->
+                            "${AsrClient.engineDisplayName(asrEngine)} · ${app.prefs.getAsrModel(asrEngine).ifBlank { "Hands-free ready" }}"
+                        else ->
+                            "Configure OpenAI Live, Groq Turbo, Deepgram, or Parakeet 0.6B"
+                    },
+                    badge = if (asrReady) AsrClient.engineDisplayName(asrEngine) else "Setup",
+                    onClick = onOpenVoiceAsr,
+                    modifier = Modifier.testTag("aato_settings_voice_asr"),
+                    icon = {
+                        MicIcon(
+                            color = if (asrReady) AatoColors.Emerald else AatoColors.Amber,
+                            size = 16.dp,
+                        )
+                    },
+                )
+                AatoHairlineDivider(startInset = 50.dp)
                 SystemActionRow(
                     title = "Banking compatibility",
                     subtitle = when {

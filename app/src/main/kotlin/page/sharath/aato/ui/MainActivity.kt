@@ -939,6 +939,15 @@ class MainActivity : ComponentActivity() {
                                                 onDismiss = { sheetStack = emptyList() },
                                             )
 
+                                            "voice" -> VoiceAsrSheet(
+                                                canGoBack = sheetStack.size > 1,
+                                                onBack = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack.dropLast(1)
+                                                },
+                                                onDismiss = { sheetStack = emptyList() },
+                                            )
+
                                             else -> SettingsSheet(
                                                 onDismiss = { sheetStack = emptyList() },
                                                 onOpenMemory = {
@@ -957,6 +966,10 @@ class MainActivity : ComponentActivity() {
                                                 onOpenBanking = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack + "banking"
+                                                },
+                                                onOpenVoiceAsr = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack + "voice"
                                                 },
                                                 onReplayOnboarding = {
                                                     AatoHaptics.tick(view)

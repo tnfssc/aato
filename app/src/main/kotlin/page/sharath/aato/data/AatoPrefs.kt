@@ -8,11 +8,13 @@ import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import page.sharath.aato.core.AsrClient
 import page.sharath.aato.core.McpServer
 import page.sharath.aato.core.McpTunnelClient
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
+import page.sharath.aato.service.LocalAsrModelManager
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -383,6 +385,126 @@ class AatoPrefs(context: Context) {
             prefs.edit().putString("update_channel", UpdateChecker.normalizeChannel(v)).apply()
             bump()
         }
+
+    // -------------------------------------------------------------------------
+    // Voice & High-Speed ASR Preferences
+    // -------------------------------------------------------------------------
+
+    var asrEngine: String
+        get() {
+            val saved = prefs.getString("asr_engine", "")?.trim().orEmpty()
+            if (saved.isNotEmpty()) return saved
+            return if (getApiKey(ProviderClient.PROVIDER_OPENAI).isNotBlank()) {
+                AsrClient.ENGINE_OPENAI_REALTIME
+            } else {
+                AsrClient.ENGINE_LOCAL_SHERPA
+            }
+        }
+        set(v) {
+            prefs.edit().putString("asr_engine", v.trim()).apply()
+            bump()
+        }
+
+    private fun asrKeyPrefName(engine: String): String = when (engine) {
+        AsrClient.ENGINE_OPENAI_REALTIME,
+        AsrClient.ENGINE_OPENAI_HTTP,
+        -> "asr_key_openai"
+        AsrClient.ENGINE_GROQ -> "asr_key_groq"
+        AsrClient.ENGINE_DEEPGRAM -> "asr_key_deepgram"
+        AsrClient.ENGINE_CUSTOM -> "asr_key_custom"
+        else -> "asr_key_other"
+    }
+
+    private fun asrModelPrefName(engine: String): String = "asr_model_${engine.replace('-', '_')}"
+
+    /** Returns dedicated ASR key, falling back cleanly to saved OpenAI LLM key for OpenAI ASR engines. */
+    fun getAsrApiKey(engine: String = asrEngine): String {
+        val raw = prefs.getString(asrKeyPrefName(engine), "")?.trim().orEmpty()
+        val dedicated = when {
+            raw.isEmpty() -> ""
+            !raw.startsWith(ENC_PREFIX) -> raw
+            else -> decryptValue(raw.removePrefix(ENC_PREFIX)).trim()
+        }
+        if (dedicated.isNotEmpty()) return dedicated
+        if (engine == AsrClient.ENGINE_OPENAI_REALTIME || engine == AsrClient.ENGINE_OPENAI_HTTP) {
+            return getApiKey(ProviderClient.PROVIDER_OPENAI)
+        }
+        return ""
+    }
+
+    fun hasDedicatedAsrKey(engine: String = asrEngine): Boolean =
+        !prefs.getString(asrKeyPrefName(engine), "").isNullOrBlank()
+
+    fun setAsrApiKey(engine: String, key: String) {
+        val trimmed = key.trim()
+        val stored = if (trimmed.isEmpty()) {
+            ""
+        } else {
+            runCatching { ENC_PREFIX + encryptValue(trimmed) }.getOrDefault(trimmed)
+        }
+        prefs.edit().putString(asrKeyPrefName(engine), stored).apply()
+        bump()
+    }
+
+    fun getAsrModel(engine: String = asrEngine): String {
+        val saved = prefs.getString(asrModelPrefName(engine), "")?.trim().orEmpty()
+        return saved.ifBlank { AsrClient.defaultModelFor(engine) }
+    }
+
+    fun setAsrModel(engine: String, model: String) {
+        prefs.edit().putString(asrModelPrefName(engine), model.trim()).apply()
+        bump()
+    }
+
+    var asrCustomBaseUrl: String
+        get() = prefs.getString("asr_custom_base_url", "")?.trim().orEmpty()
+        set(v) {
+            prefs.edit().putString("asr_custom_base_url", v.trim()).apply()
+            bump()
+        }
+
+    var asrLanguage: String
+        get() = prefs.getString("asr_language", "auto")?.trim().orEmpty().ifBlank { "auto" }
+        set(v) {
+            prefs.edit().putString("asr_language", v.trim().ifBlank { "auto" }).apply()
+            bump()
+        }
+
+    var asrLocalModelId: String
+        get() = prefs.getString("asr_local_model_id", LocalAsrModelManager.MODEL_PARAKEET_V3)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: LocalAsrModelManager.MODEL_PARAKEET_V3
+        set(v) {
+            prefs.edit().putString("asr_local_model_id", v.trim()).apply()
+            bump()
+        }
+
+    var asrSilenceMs: Int
+        get() = prefs.getInt("asr_silence_ms", 650).coerceIn(300, 1800)
+        set(v) {
+            prefs.edit().putInt("asr_silence_ms", v.coerceIn(300, 1800)).apply()
+            bump()
+        }
+
+    var asrAutoSendInComposer: Boolean
+        get() = prefs.getBoolean("asr_auto_send_composer", false)
+        set(v) {
+            prefs.edit().putBoolean("asr_auto_send_composer", v).apply()
+            bump()
+        }
+
+    fun toAsrConfig(engineOverride: String? = null): AsrClient.AsrConfig {
+        val eng = engineOverride ?: asrEngine
+        return AsrClient.AsrConfig(
+            engine = eng,
+            apiKey = getAsrApiKey(eng),
+            model = getAsrModel(eng),
+            customBaseUrl = asrCustomBaseUrl,
+            language = asrLanguage,
+            silenceMs = asrSilenceMs,
+        )
+    }
 
     fun toRequestConfig(sessionId: String): ProviderClient.RequestConfig {
         val p = provider

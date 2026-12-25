@@ -1,21 +1,42 @@
 package page.sharath.aato.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
+import page.sharath.aato.AatoApp
+import page.sharath.aato.core.AsrClient
+import page.sharath.aato.core.EnergyVad
+import page.sharath.aato.core.SpeechAudioUtil
+import page.sharath.aato.core.UtteranceFilter
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Main-looper voice dictation controller using Android's on-device [SpeechRecognizer] when available
- * (falling back cleanly to the platform [SpeechRecognizer] service).
+ * Unified high-speed voice controller powering dictation (`SINGLE_UTTERANCE`) and continuous
+ * hands-free screen steering (`CONTINUOUS_LIVE`) across:
+ * - **OpenAI Realtime WebSocket** (`gpt-4o-mini-transcribe` / `gpt-4o-transcribe`)
+ * - **Deepgram Nova-3 Streaming WebSocket**
+ * - **Groq Whisper Turbo / OpenAI HTTP / Custom OpenAI-compatible ASR** (VAD + HTTP/2 keep-alive)
+ * - **On-Device Neural ASR (`sherpa-onnx`)** — NVIDIA Parakeet TDT 0.6B / Moonshine Base INT8
+ * - **Android System `SpeechRecognizer`** (optional fallback)
  */
 class AatoVoiceController(
     private val context: Context,
@@ -24,17 +45,41 @@ class AatoVoiceController(
     private val onRms: (Float) -> Unit = {},
     private val onStateChanged: (Boolean) -> Unit = {},
     private val onError: (String) -> Unit = {},
+    private val onStatus: (String) -> Unit = {},
+    private val mode: Mode = Mode.SINGLE_UTTERANCE,
 ) {
+    enum class Mode {
+        SINGLE_UTTERANCE,
+        CONTINUOUS_LIVE,
+    }
+
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val transcribeExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aato-asr-worker").apply { isDaemon = true }
+    }
 
-    private var recognizer: SpeechRecognizer? = null
-    private var lastPartial: String = ""
-    private var suppressNextClientError: Boolean = false
-    private var destroyed: Boolean = false
-
+    private val sessionGen = AtomicInteger(0)
+    private val recordingActive = AtomicBoolean(false)
     @Volatile
-    private var listening: Boolean = false
+    private var destroyed = false
+    @Volatile
+    private var listening = false
+
+    // AudioRecord + hardware DSP effects
+    @Volatile
+    private var recordThread: Thread? = null
+    @Volatile
+    private var activeVad: EnergyVad? = null
+    @Volatile
+    private var activeStream: AsrClient.RealtimeStreamHandle? = null
+    @Volatile
+    private var activeEngine: String = AsrClient.ENGINE_SYSTEM
+
+    // Android platform SpeechRecognizer fallback state
+    private var sysRecognizer: SpeechRecognizer? = null
+    private var sysLastPartial: String = ""
+    private var sysSuppressNextClientError: Boolean = false
 
     val isListening: Boolean
         get() = listening
@@ -48,15 +93,443 @@ class AatoVoiceController(
     }
 
     private fun setListeningState(active: Boolean) {
-        if (listening != active) {
-            listening = active
-            onStateChanged(active)
+        runOnMain {
+            if (listening != active) {
+                listening = active
+                onStateChanged(active)
+            }
         }
     }
 
-    private fun ensureRecognizerOnMain(): SpeechRecognizer? {
+    private fun emitStatus(status: String) {
+        runOnMain { if (!destroyed) onStatus(status) }
+    }
+
+    private fun emitError(message: String) {
+        runOnMain {
+            if (!destroyed) onError(message)
+        }
+    }
+
+    /**
+     * Resolves the active ASR engine from preferences. Returns a failure message if the chosen
+     * engine needs setup (API key or local model download).
+     */
+    private fun resolveEngineAndValidate(): Pair<String, String?> {
+        val app = AatoApp.instance
+        val prefs = app.prefs
+        val eng = prefs.asrEngine
+        return when (eng) {
+            AsrClient.ENGINE_LOCAL_SHERPA -> {
+                val modelId = prefs.asrLocalModelId
+                if (app.localAsrModels.isInstalled(modelId)) {
+                    eng to null
+                } else {
+                    val anyInstalled = app.localAsrModels.anyInstalledModelId()
+                    if (anyInstalled != null) {
+                        prefs.asrLocalModelId = anyInstalled
+                        eng to null
+                    } else {
+                        val spec = LocalAsrModelManager.specFor(modelId)
+                        eng to "Download ${spec.name} in Settings → Voice & ASR"
+                    }
+                }
+            }
+
+            AsrClient.ENGINE_OPENAI_REALTIME,
+            AsrClient.ENGINE_OPENAI_HTTP,
+            -> {
+                if (prefs.getAsrApiKey(eng).isBlank()) {
+                    eng to "Add OpenAI API key in Settings → Voice & ASR"
+                } else {
+                    eng to null
+                }
+            }
+
+            AsrClient.ENGINE_GROQ -> {
+                if (prefs.getAsrApiKey(eng).isBlank()) {
+                    eng to "Add Groq API key in Settings → Voice & ASR"
+                } else {
+                    eng to null
+                }
+            }
+
+            AsrClient.ENGINE_DEEPGRAM -> {
+                if (prefs.getAsrApiKey(eng).isBlank()) {
+                    eng to "Add Deepgram API key in Settings → Voice & ASR"
+                } else {
+                    eng to null
+                }
+            }
+
+            AsrClient.ENGINE_CUSTOM -> {
+                if (prefs.asrCustomBaseUrl.isBlank()) {
+                    eng to "Set Custom ASR URL in Settings → Voice & ASR"
+                } else {
+                    eng to null
+                }
+            }
+
+            else -> AsrClient.ENGINE_SYSTEM to null
+        }
+    }
+
+    fun start(): Boolean {
+        if (destroyed) return false
+        val hasPerm = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            emitError("Mic permission needed")
+            return false
+        }
+
+        stopInternal(flushUtterance = false)
+
+        val (engine, configErr) = resolveEngineAndValidate()
+        if (configErr != null) {
+            emitError(configErr)
+            return false
+        }
+
+        activeEngine = engine
+        val gen = sessionGen.incrementAndGet()
+
+        return when {
+            engine == AsrClient.ENGINE_SYSTEM -> startSystemRecognizer(gen)
+            AsrClient.isStreamingEngine(engine) -> startRealtimeStreamingSession(gen, engine)
+            else -> startVadBatchSession(gen, engine)
+        }
+    }
+
+    fun stop() {
+        stopInternal(flushUtterance = mode == Mode.SINGLE_UTTERANCE)
+    }
+
+    fun destroy() {
+        destroyed = true
+        stopInternal(flushUtterance = false)
+        runOnMain {
+            sysSuppressNextClientError = true
+            runCatching { sysRecognizer?.cancel() }
+            runCatching { sysRecognizer?.destroy() }
+            sysRecognizer = null
+        }
+        runCatching { transcribeExecutor.shutdownNow() }
+    }
+
+    private fun stopInternal(flushUtterance: Boolean) {
+        val prevGen = sessionGen.incrementAndGet()
+        recordingActive.set(false)
+        runOnMain { onRms(0f) }
+
+        val pendingStream = activeStream
+        activeStream = null
+        if (pendingStream != null) {
+            if (flushUtterance) {
+                runCatching { pendingStream.commit() }
+                mainHandler.postDelayed({ runCatching { pendingStream.close() } }, 1200L)
+            } else {
+                runCatching { pendingStream.close() }
+            }
+        }
+
+        val vad = activeVad
+        activeVad = null
+        if (flushUtterance && vad != null) {
+            val tailPcm = vad.flush()
+            if (tailPcm != null && tailPcm.isNotEmpty()) {
+                val engineSnapshot = activeEngine
+                emitStatus("Transcribing…")
+                dispatchBatchTranscription(prevGen, engineSnapshot, tailPcm, allowAfterStop = true)
+            }
+        } else {
+            vad?.reset()
+        }
+
+        val t = recordThread
+        recordThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            runCatching { t.interrupt() }
+        }
+
+        if (activeEngine == AsrClient.ENGINE_SYSTEM) {
+            runOnMain {
+                sysSuppressNextClientError = true
+                runCatching { sysRecognizer?.stopListening() }
+            }
+        }
+        setListeningState(false)
+    }
+
+    // -------------------------------------------------------------------------
+    // Path 1: Realtime WebSocket Streaming (OpenAI Realtime & Deepgram Nova-3)
+    // -------------------------------------------------------------------------
+
+    private fun startRealtimeStreamingSession(gen: Int, engine: String): Boolean {
+        val app = AatoApp.instance
+        val cfg = app.prefs.toAsrConfig(engine)
+        setListeningState(true)
+        emitStatus("Connecting…")
+
+        val handle = app.asrClient.openRealtimeStream(
+            config = cfg,
+            listener = object : AsrClient.RealtimeStreamListener {
+                override fun onConnected() {
+                    if (destroyed || sessionGen.get() != gen) return
+                    emitStatus(if (mode == Mode.CONTINUOUS_LIVE) "Live · listening" else "Listening…")
+                }
+
+                override fun onSpeechState(speaking: Boolean) {
+                    if (destroyed || sessionGen.get() != gen) return
+                    if (speaking) emitStatus("Hearing you…")
+                }
+
+                override fun onPartial(text: String) {
+                    if (destroyed || sessionGen.get() != gen) return
+                    runOnMain { onPartial(text) }
+                }
+
+                override fun onFinal(text: String) {
+                    if (destroyed) return
+                    val clean = UtteranceFilter.clean(text)
+                    if (clean.isEmpty()) return
+                    runOnMain { onFinal(clean) }
+                    if (mode == Mode.SINGLE_UTTERANCE && sessionGen.get() == gen) {
+                        stopInternal(flushUtterance = false)
+                    } else if (sessionGen.get() == gen) {
+                        emitStatus("Live · listening")
+                    }
+                }
+
+                override fun onError(message: String) {
+                    if (destroyed || sessionGen.get() != gen) return
+                    Log.w("AatoVoice", "Realtime stream error ($engine): $message")
+                    stopInternal(flushUtterance = false)
+                    emitError(message)
+                }
+
+                override fun onClosed() {
+                    if (destroyed || sessionGen.get() != gen) return
+                    if (recordingActive.get()) {
+                        stopInternal(flushUtterance = false)
+                    }
+                }
+            },
+        )
+        activeStream = handle
+
+        return startAudioCaptureLoop(gen) { samples, readCount, rmsNorm ->
+            runOnMain { if (!destroyed && listening) onRms(rmsNorm) }
+            activeStream?.sendPcm16(samples, readCount, SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Path 2: Adaptive Energy VAD + Ultra-Fast Batch ASR (Groq / OpenAI / Custom / Local Sherpa-ONNX)
+    // -------------------------------------------------------------------------
+
+    private fun startVadBatchSession(gen: Int, engine: String): Boolean {
+        val app = AatoApp.instance
+        val prefs = app.prefs
+        if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
+            app.localAsrEngine.warmUpAsync(prefs.asrLocalModelId)
+        }
+        val vad = EnergyVad(
+            sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
+            preRollMs = 320,
+            onsetMs = 80,
+            silenceHangoverMs = prefs.asrSilenceMs,
+            minSpeechMs = 240,
+            maxUtteranceMs = 28_000,
+        )
+        activeVad = vad
+        setListeningState(true)
+        emitStatus(
+            when {
+                engine == AsrClient.ENGINE_LOCAL_SHERPA && !app.localAsrEngine.isModelLoaded(prefs.asrLocalModelId) ->
+                    "Loading local model…"
+                mode == Mode.CONTINUOUS_LIVE -> "Live · listening"
+                else -> "Listening…"
+            },
+        )
+
+        return startAudioCaptureLoop(gen) { samples, readCount, _ ->
+            val res = vad.process(samples, readCount)
+            runOnMain { if (!destroyed && listening) onRms(res.rmsNormalized) }
+            if (res.startedSpeech) {
+                emitStatus("Hearing you…")
+            }
+            val completed = res.completedUtterancePcm
+            if (completed != null && completed.isNotEmpty()) {
+                emitStatus("Transcribing…")
+                if (mode == Mode.SINGLE_UTTERANCE) {
+                    // Stop recording immediately once utterance finishes in single-shot mode
+                    recordingActive.set(false)
+                    runOnMain { onRms(0f) }
+                    setListeningState(false)
+                    dispatchBatchTranscription(gen, engine, completed, allowAfterStop = true)
+                } else {
+                    dispatchBatchTranscription(gen, engine, completed, allowAfterStop = false)
+                }
+            }
+        }
+    }
+
+    private fun dispatchBatchTranscription(
+        gen: Int,
+        engine: String,
+        pcm16: ByteArray,
+        allowAfterStop: Boolean,
+    ) {
+        val app = AatoApp.instance
+        val prefs = app.prefs
+        val localModelId = prefs.asrLocalModelId
+        val cfg = prefs.toAsrConfig(engine)
+
+        transcribeExecutor.execute {
+            if (destroyed) return@execute
+            if (!allowAfterStop && sessionGen.get() != gen) return@execute
+
+            val result = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
+                app.localAsrEngine.transcribePcm16(
+                    modelId = localModelId,
+                    pcm16 = pcm16,
+                    sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
+                )
+            } else {
+                val wav = SpeechAudioUtil.pcm16ToWav(pcm16, sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
+                app.asrClient.transcribeWav(cfg, wav)
+            }
+
+            if (destroyed) return@execute
+            if (!allowAfterStop && sessionGen.get() != gen) return@execute
+
+            result.fold(
+                onSuccess = { text ->
+                    val cleaned = UtteranceFilter.clean(text)
+                    if (cleaned.isNotEmpty()) {
+                        runOnMain { onFinal(cleaned) }
+                    } else if (mode == Mode.SINGLE_UTTERANCE) {
+                        emitError("No speech heard")
+                    }
+                    if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen && recordingActive.get()) {
+                        emitStatus("Live · listening")
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "Transcription failed"
+                    Log.w("AatoVoice", "Batch ASR failed ($engine): $msg")
+                    if (mode == Mode.SINGLE_UTTERANCE) {
+                        emitError(msg)
+                    } else {
+                        emitStatus("ASR error: ${msg.take(32)}")
+                        emitError(msg)
+                    }
+                },
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAudioCaptureLoop(
+        gen: Int,
+        onFrame: (samples: ShortArray, readCount: Int, rmsNormalized: Float) -> Unit,
+    ): Boolean {
+        val sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) {
+            setListeningState(false)
+            emitError("Microphone unavailable")
+            return false
+        }
+        val bufferBytes = maxOf(minBuf * 2, sampleRate * 2 / 4) // >= 250ms ring buffer
+        val recorder = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferBytes,
+            )
+        }.getOrNull()
+
+        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder?.release() }
+            setListeningState(false)
+            emitError("Failed to open microphone")
+            return false
+        }
+
+        // Attach hardware echo cancellation & noise suppression when supported by device DSP
+        val aec = runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            } else {
+                null
+            }
+        }.getOrNull()
+        val ns = runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        recordingActive.set(true)
+        val t = Thread(
+            {
+                // 20ms frame = 320 samples @ 16kHz for tight VAD + low-latency WS streaming
+                val frameSize = 320
+                val frameBuf = ShortArray(frameSize)
+                try {
+                    recorder.startRecording()
+                    while (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                        val read = recorder.read(frameBuf, 0, frameSize, AudioRecord.READ_BLOCKING)
+                        if (read > 0) {
+                            val rmsNorm = SpeechAudioUtil.computeNormalizedRms(frameBuf, read)
+                            onFrame(frameBuf, read, rmsNorm)
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                        Log.w("AatoVoice", "AudioRecord loop error", t)
+                        emitError(t.message ?: "Audio capture error")
+                    }
+                } finally {
+                    runCatching { recorder.stop() }
+                    runCatching { aec?.release() }
+                    runCatching { ns?.release() }
+                    runCatching { recorder.release() }
+                    if (sessionGen.get() == gen) {
+                        recordingActive.set(false)
+                        runOnMain { onRms(0f) }
+                        setListeningState(false)
+                    }
+                }
+            },
+            "aato-mic-capture-$gen",
+        )
+        recordThread = t
+        t.start()
+        return true
+    }
+
+    // -------------------------------------------------------------------------
+    // Path 3: Android Platform SpeechRecognizer (Explicit Opt-In Fallback)
+    // -------------------------------------------------------------------------
+
+    private fun ensureSystemRecognizerOnMain(gen: Int): SpeechRecognizer? {
         if (destroyed) return null
-        recognizer?.let { return it }
+        sysRecognizer?.let { return it }
         val created = runCatching {
             when {
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ->
@@ -70,8 +543,9 @@ class AatoVoiceController(
         created.setRecognitionListener(
             object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    suppressNextClientError = false
+                    sysSuppressNextClientError = false
                     setListeningState(true)
+                    emitStatus(if (mode == Mode.CONTINUOUS_LIVE) "Live · listening" else "Listening…")
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -89,36 +563,53 @@ class AatoVoiceController(
 
                 override fun onError(error: Int) {
                     onRms(0f)
-                    setListeningState(false)
                     if (destroyed) return
-                    if (suppressNextClientError && error == SpeechRecognizer.ERROR_CLIENT) {
-                        suppressNextClientError = false
+                    if (sysSuppressNextClientError && error == SpeechRecognizer.ERROR_CLIENT) {
+                        sysSuppressNextClientError = false
+                        setListeningState(false)
                         return
                     }
-                    suppressNextClientError = false
+                    sysSuppressNextClientError = false
                     if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                        lastPartial.isNotBlank()
+                        sysLastPartial.isNotBlank()
                     ) {
-                        val fallback = lastPartial
-                        lastPartial = ""
+                        val fallback = sysLastPartial
+                        sysLastPartial = ""
                         onFinal(fallback)
+                        if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen) {
+                            mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 250L)
+                            return
+                        }
+                        setListeningState(false)
                         return
                     }
-                    onError(mapErrorMessage(error))
+                    if (mode == Mode.CONTINUOUS_LIVE &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                        sessionGen.get() == gen
+                    ) {
+                        mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 300L)
+                        return
+                    }
+                    setListeningState(false)
+                    onError(mapSystemError(error))
                 }
 
                 override fun onResults(results: Bundle?) {
                     onRms(0f)
-                    setListeningState(false)
                     if (destroyed) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val text = matches?.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
-                        .ifBlank { lastPartial.trim() }
-                    lastPartial = ""
+                        .ifBlank { sysLastPartial.trim() }
+                    sysLastPartial = ""
                     if (text.isNotEmpty()) {
                         onFinal(text)
-                    } else {
+                    } else if (mode == Mode.SINGLE_UTTERANCE) {
                         onError("No speech heard")
+                    }
+                    if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen) {
+                        mainHandler.postDelayed({ if (!destroyed && sessionGen.get() == gen) restartSystemListening() }, 250L)
+                    } else {
+                        setListeningState(false)
                     }
                 }
 
@@ -127,56 +618,50 @@ class AatoVoiceController(
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val text = matches?.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
                     if (text.isNotEmpty()) {
-                        lastPartial = text
+                        sysLastPartial = text
                         onPartial(text)
                     }
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) {}
-            }
+            },
         )
-        recognizer = created
+        sysRecognizer = created
         return created
     }
 
-    fun start(): Boolean {
-        if (destroyed) return false
-        val hasPerm = ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasPerm) {
-            runOnMain { onError("Mic permission needed") }
-            return false
-        }
+    private fun buildSystemIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+    }
+
+    private fun restartSystemListening() {
+        runCatching { sysRecognizer?.startListening(buildSystemIntent()) }
+    }
+
+    private fun startSystemRecognizer(gen: Int): Boolean {
         val available = SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ||
             SpeechRecognizer.isRecognitionAvailable(appContext)
         if (!available) {
-            runOnMain { onError("Speech recognition unavailable") }
+            emitError("Speech recognition unavailable")
             return false
         }
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
-        }
-
         var started = true
         runOnMain {
-            val sr = ensureRecognizerOnMain()
+            val sr = ensureSystemRecognizerOnMain(gen)
             if (sr == null) {
                 started = false
                 onError("Speech recognition unavailable")
                 return@runOnMain
             }
-            lastPartial = ""
-            suppressNextClientError = false
+            sysLastPartial = ""
+            sysSuppressNextClientError = false
             setListeningState(true)
             runCatching {
-                sr.startListening(intent)
+                sr.startListening(buildSystemIntent())
             }.onFailure { t ->
                 started = false
                 setListeningState(false)
@@ -186,28 +671,7 @@ class AatoVoiceController(
         return started
     }
 
-    fun stop() {
-        runOnMain {
-            suppressNextClientError = true
-            onRms(0f)
-            setListeningState(false)
-            runCatching { recognizer?.stopListening() }
-        }
-    }
-
-    fun destroy() {
-        destroyed = true
-        runOnMain {
-            suppressNextClientError = true
-            onRms(0f)
-            setListeningState(false)
-            runCatching { recognizer?.cancel() }
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-        }
-    }
-
-    private fun mapErrorMessage(error: Int): String = when (error) {
+    private fun mapSystemError(error: Int): String = when (error) {
         SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
         SpeechRecognizer.ERROR_CLIENT -> "Voice input stopped"
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission needed"

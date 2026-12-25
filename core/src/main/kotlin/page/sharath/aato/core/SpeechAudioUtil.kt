@@ -1,0 +1,357 @@
+package page.sharath.aato.core
+
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Pure-JVM audio encoding, resampling, RMS metering, adaptive Voice Activity Detection (VAD),
+ * and ASR hallucination filtering. Zero Android imports so it runs in `<2s` under `:core:test`.
+ */
+object SpeechAudioUtil {
+    const val DEFAULT_SAMPLE_RATE = 16_000
+    const val OPENAI_REALTIME_SAMPLE_RATE = 24_000
+
+    /** Converts signed 16-bit PCM shorts to little-endian PCM16 bytes. */
+    fun shortArrayToPcm16Le(samples: ShortArray, count: Int = samples.size): ByteArray {
+        val safeCount = count.coerceIn(0, samples.size)
+        val out = ByteArray(safeCount * 2)
+        for (i in 0 until safeCount) {
+            val s = samples[i].toInt()
+            out[i * 2] = (s and 0xFF).toByte()
+            out[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    /** Converts little-endian PCM16 bytes to normalized float samples in `[-1f, 1f]` (for sherpa-onnx). */
+    fun pcm16LeToFloatArray(pcm: ByteArray): FloatArray {
+        val sampleCount = pcm.size / 2
+        val out = FloatArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            val lo = pcm[i * 2].toInt() and 0xFF
+            val hi = pcm[i * 2 + 1].toInt()
+            val sample = (hi shl 8) or lo
+            out[i] = (sample / 32768.0f).coerceIn(-1.0f, 1.0f)
+        }
+        return out
+    }
+
+    /** Linear-interpolation resampler for mono PCM16 (e.g. 16 kHz -> 24 kHz for OpenAI Realtime). */
+    fun resamplePcm16(
+        samples: ShortArray,
+        count: Int = samples.size,
+        fromRate: Int,
+        toRate: Int,
+    ): ShortArray {
+        val safeCount = count.coerceIn(0, samples.size)
+        if (safeCount == 0 || fromRate <= 0 || toRate <= 0) return ShortArray(0)
+        if (fromRate == toRate) return samples.copyOf(safeCount)
+        val ratio = fromRate.toDouble() / toRate.toDouble()
+        val outCount = ((safeCount.toDouble() * toRate.toDouble()) / fromRate.toDouble()).toInt().coerceAtLeast(1)
+        val out = ShortArray(outCount)
+        val lastIdx = safeCount - 1
+        for (i in 0 until outCount) {
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, lastIdx)
+            val idx1 = min(idx0 + 1, lastIdx)
+            val frac = srcPos - idx0
+            val interpolated = samples[idx0] * (1.0 - frac) + samples[idx1] * frac
+            out[i] = interpolated.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
+    /** Wraps raw little-endian mono/stereo PCM16 bytes in a standard 44-byte RIFF/WAVE header. */
+    fun pcm16ToWav(
+        pcm: ByteArray,
+        sampleRate: Int = DEFAULT_SAMPLE_RATE,
+        channels: Int = 1,
+    ): ByteArray {
+        val bitsPerSample = 16
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = channels * (bitsPerSample / 8)
+        val dataSize = pcm.size
+        val chunkSize = 36 + dataSize
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(chunkSize)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16) // PCM fmt chunk size
+        header.putShort(1) // AudioFormat = 1 (PCM)
+        header.putShort(channels.toShort())
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort(blockAlign.toShort())
+        header.putShort(bitsPerSample.toShort())
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataSize)
+
+        val out = ByteArray(44 + dataSize)
+        System.arraycopy(header.array(), 0, out, 0, 44)
+        System.arraycopy(pcm, 0, out, 44, dataSize)
+        return out
+    }
+
+    /** Generates a tiny silent WAV clip (e.g. for ASR connection verification). */
+    fun silentWav(durationMs: Int = 400, sampleRate: Int = DEFAULT_SAMPLE_RATE): ByteArray {
+        val samples = ((sampleRate.toLong() * durationMs) / 1000L).toInt().coerceAtLeast(160)
+        return pcm16ToWav(ByteArray(samples * 2), sampleRate = sampleRate, channels = 1)
+    }
+
+    /** Computes raw RMS amplitude in PCM16 units (`0f..32768f`). */
+    fun computeRms(samples: ShortArray, count: Int = samples.size): Float {
+        val safeCount = count.coerceIn(0, samples.size)
+        if (safeCount == 0) return 0f
+        var sumSq = 0.0
+        for (i in 0 until safeCount) {
+            val v = samples[i].toDouble()
+            sumSq += v * v
+        }
+        return sqrt(sumSq / safeCount.toDouble()).toFloat()
+    }
+
+    /** Maps PCM16 RMS smoothly to `[0f, 1f]` for live voice orb / waveform feedback. */
+    fun computeNormalizedRms(samples: ShortArray, count: Int = samples.size): Float {
+        val rms = computeRms(samples, count)
+        return ((rms - 120f) / 6500f).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Adaptive energy-based Voice Activity Detector with pre-roll ring buffer so the first syllable
+ * is never clipped and background ambient noise adapts smoothly without triggering false sends.
+ */
+class EnergyVad(
+    private val sampleRate: Int = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
+    preRollMs: Int = 320,
+    private val onsetMs: Int = 80,
+    private val silenceHangoverMs: Int = 650,
+    private val minSpeechMs: Int = 240,
+    private val maxUtteranceMs: Int = 28_000,
+    initialNoiseFloorRms: Float = 240f,
+) {
+    data class FrameResult(
+        val isSpeechFrame: Boolean,
+        val inUtterance: Boolean,
+        val rmsNormalized: Float,
+        val startedSpeech: Boolean = false,
+        val completedUtterancePcm: ByteArray? = null,
+        val completedDurationMs: Int = 0,
+    )
+
+    private val preRollMaxBytes = ((sampleRate.toLong() * preRollMs) / 1000L).toInt() * 2
+    private val preRollChunks = ArrayDeque<ByteArray>()
+    private var preRollBytes = 0
+
+    private val onsetBuffer = ByteArrayOutputStream()
+    private val utteranceBuffer = ByteArrayOutputStream()
+
+    private var noiseFloorRms = initialNoiseFloorRms.coerceIn(80f, 2200f)
+    private var onsetAccumMs = 0
+    private var inSpeech = false
+    private var speechDurationMs = 0
+    private var silenceDurationMs = 0
+    private var totalUtteranceMs = 0
+
+    fun reset() {
+        preRollChunks.clear()
+        preRollBytes = 0
+        onsetBuffer.reset()
+        utteranceBuffer.reset()
+        onsetAccumMs = 0
+        inSpeech = false
+        speechDurationMs = 0
+        silenceDurationMs = 0
+        totalUtteranceMs = 0
+    }
+
+    /** Processes one PCM16 audio chunk and returns speech state + completed utterance when silence settles. */
+    fun process(samples: ShortArray, count: Int = samples.size): FrameResult {
+        val safeCount = count.coerceIn(0, samples.size)
+        if (safeCount == 0) {
+            return FrameResult(isSpeechFrame = false, inUtterance = inSpeech, rmsNormalized = 0f)
+        }
+        val frameMs = ((safeCount * 1000L) / sampleRate).toInt().coerceAtLeast(1)
+        val rms = SpeechAudioUtil.computeRms(samples, safeCount)
+        val normRms = ((rms - 120f) / 6500f).coerceIn(0f, 1f)
+        val pcmBytes = SpeechAudioUtil.shortArrayToPcm16Le(samples, safeCount)
+
+        val enterThreshold = maxOf(noiseFloorRms * 2.5f, noiseFloorRms + 220f, 360f)
+        val holdThreshold = maxOf(noiseFloorRms * 1.85f, noiseFloorRms + 140f, 260f)
+        val isSpeechFrame = if (inSpeech) rms >= holdThreshold else rms >= enterThreshold
+
+        if (!inSpeech) {
+            if (isSpeechFrame) {
+                onsetBuffer.write(pcmBytes)
+                onsetAccumMs += frameMs
+                if (onsetAccumMs >= onsetMs) {
+                    inSpeech = true
+                    utteranceBuffer.reset()
+                    for (chunk in preRollChunks) {
+                        utteranceBuffer.write(chunk)
+                    }
+                    utteranceBuffer.write(onsetBuffer.toByteArray())
+                    onsetBuffer.reset()
+                    preRollChunks.clear()
+                    preRollBytes = 0
+                    speechDurationMs = onsetAccumMs
+                    totalUtteranceMs = onsetAccumMs
+                    silenceDurationMs = 0
+                    onsetAccumMs = 0
+                    return FrameResult(
+                        isSpeechFrame = true,
+                        inUtterance = true,
+                        rmsNormalized = normRms,
+                        startedSpeech = true,
+                    )
+                }
+                return FrameResult(isSpeechFrame = true, inUtterance = false, rmsNormalized = normRms)
+            } else {
+                // False click or quiet frame: fold onset back into pre-roll and adapt noise floor
+                if (onsetBuffer.size() > 0) {
+                    appendPreRoll(onsetBuffer.toByteArray())
+                    onsetBuffer.reset()
+                    onsetAccumMs = 0
+                }
+                appendPreRoll(pcmBytes)
+                val clampedRms = rms.coerceIn(60f, 2200f)
+                noiseFloorRms = (noiseFloorRms * 0.94f + clampedRms * 0.06f).coerceIn(80f, 2200f)
+                return FrameResult(isSpeechFrame = false, inUtterance = false, rmsNormalized = normRms)
+            }
+        }
+
+        // Currently inside an utterance
+        utteranceBuffer.write(pcmBytes)
+        totalUtteranceMs += frameMs
+        if (isSpeechFrame) {
+            speechDurationMs += frameMs
+            silenceDurationMs = 0
+        } else {
+            silenceDurationMs += frameMs
+        }
+
+        val hitHangover = silenceDurationMs >= silenceHangoverMs
+        val hitMaxLen = totalUtteranceMs >= maxUtteranceMs
+        if (hitHangover || hitMaxLen) {
+            val completed = if (speechDurationMs >= minSpeechMs) {
+                utteranceBuffer.toByteArray()
+            } else {
+                null
+            }
+            val dur = totalUtteranceMs
+            utteranceBuffer.reset()
+            inSpeech = false
+            speechDurationMs = 0
+            silenceDurationMs = 0
+            totalUtteranceMs = 0
+            return FrameResult(
+                isSpeechFrame = isSpeechFrame,
+                inUtterance = false,
+                rmsNormalized = normRms,
+                completedUtterancePcm = completed,
+                completedDurationMs = if (completed != null) dur else 0,
+            )
+        }
+
+        return FrameResult(isSpeechFrame = isSpeechFrame, inUtterance = true, rmsNormalized = normRms)
+    }
+
+    /** Flushes any in-progress utterance (e.g. when the user taps Stop before silence hangover finishes). */
+    fun flush(): ByteArray? {
+        val result = if (inSpeech && speechDurationMs >= minSpeechMs && utteranceBuffer.size() > 0) {
+            utteranceBuffer.toByteArray()
+        } else {
+            null
+        }
+        reset()
+        return result
+    }
+
+    private fun appendPreRoll(chunk: ByteArray) {
+        if (preRollMaxBytes <= 0) return
+        preRollChunks.addLast(chunk)
+        preRollBytes += chunk.size
+        while (preRollBytes > preRollMaxBytes && preRollChunks.isNotEmpty()) {
+            val removed = preRollChunks.removeFirst()
+            preRollBytes -= removed.size
+        }
+    }
+}
+
+/**
+ * Cleans ASR output and suppresses well-known Whisper/neural-ASR silence hallucinations so
+ * continuous hands-free voice mode never sends phantom ambient noise to the agent.
+ */
+object UtteranceFilter {
+    private val BRACKET_TAG_REGEX = Regex("""\[(?:BLANK_AUDIO|MUSIC|SILENCE|NOISE|INAUDIBLE|APPLAUSE|LAUGHTER)]""", RegexOption.IGNORE_CASE)
+    private val PAREN_TAG_REGEX = Regex("""\((?:silence|music|inaudible|applause|laughter|sighs?|coughing|background noise)\)""", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    private val HALLUCINATIONS = setOf(
+        "thank you",
+        "thank you.",
+        "thank you!",
+        "thank you very much",
+        "thank you very much.",
+        "thanks for watching",
+        "thanks for watching.",
+        "thanks for watching!",
+        "thank you for watching",
+        "thank you for watching.",
+        "please subscribe",
+        "like and subscribe",
+        "you",
+        "you.",
+        "...",
+        "..",
+        ".",
+        "bye",
+        "bye.",
+        "bye-bye",
+        "bye-bye.",
+        "subtitles by the amara.org community",
+        "amara.org",
+        "mbc",
+        "♪",
+        "♫",
+    )
+
+    private val QUICK_STOP_PHRASES = setOf(
+        "stop aato",
+        "aato stop",
+        "stop auto",
+        "auto stop",
+        "cancel aato",
+        "aato cancel",
+        "halt aato",
+        "abort aato",
+    )
+
+    fun clean(raw: String): String {
+        val stripped = raw
+            .replace(BRACKET_TAG_REGEX, " ")
+            .replace(PAREN_TAG_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+        if (stripped.isEmpty()) return ""
+        val normalized = stripped.lowercase(Locale.ROOT)
+        if (normalized in HALLUCINATIONS) return ""
+        if (normalized.all { !it.isLetterOrDigit() }) return ""
+        return stripped
+    }
+
+    fun isQuickStopCommand(cleanedText: String): Boolean {
+        val norm = cleanedText
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+        return norm in QUICK_STOP_PHRASES
+    }
+}

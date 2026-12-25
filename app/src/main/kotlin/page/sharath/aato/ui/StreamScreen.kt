@@ -248,6 +248,7 @@ fun StreamScreen(
     var voiceListening by remember { mutableStateOf(false) }
     var voiceRms by remember { mutableFloatStateOf(0f) }
     var voicePrefix by remember { mutableStateOf("") }
+    var voiceStatus by remember { mutableStateOf("Listening…") }
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     val voiceController = remember(ctx) {
@@ -257,12 +258,23 @@ fun StreamScreen(
                 input = if (voicePrefix.isBlank()) partial else "$voicePrefix $partial"
             },
             onFinal = { finalText ->
-                input = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
+                val combined = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
                 AatoHaptics.confirm(view)
+                if (app.prefs.asrAutoSendInComposer && voicePrefix.isBlank() && combined.isNotBlank()) {
+                    input = ""
+                    onSendPrompt(combined, false, attachedImage?.base64)
+                    attachedImage = null
+                } else {
+                    input = combined
+                }
             },
             onRms = { rms -> voiceRms = rms },
-            onStateChanged = { active -> voiceListening = active },
+            onStateChanged = { active ->
+                voiceListening = active
+                if (!active) voiceStatus = "Listening…"
+            },
             onError = { msg -> voiceError = msg },
+            onStatus = { status -> voiceStatus = status },
         )
     }
 
@@ -1087,7 +1099,7 @@ fun StreamScreen(
                         if (input.isEmpty()) {
                             Text(
                                 text = when {
-                                    voiceListening -> "Listening…"
+                                    voiceListening -> voiceStatus
                                     runningThisChat -> "Steer Aato mid-run…"
                                     attachedImage != null -> "Ask about this image…"
                                     else -> "Message Aato or type /…"

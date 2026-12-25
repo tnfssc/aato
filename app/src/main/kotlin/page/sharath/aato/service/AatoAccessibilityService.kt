@@ -228,7 +228,9 @@ class AatoAccessibilityService : AccessibilityService() {
         ) {
             val agentRunning = AatoApp.instance.liveState.value.running
             val mcpRunning = AatoMcpService.state.value.running
-            if (agentRunning || mcpRunning) {
+            val liveVoice = ::overlay.isInitialized && overlay.isLiveVoiceActive
+            if (agentRunning || mcpRunning || liveVoice) {
+                if (liveVoice) overlay.stopLiveVoiceMode()
                 if (agentRunning) AatoAgentService.stopActiveRun(this)
                 if (mcpRunning) AatoMcpService.stopFromKillSwitch(this)
                 return true

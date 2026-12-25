@@ -67,6 +67,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AgentSession
+import page.sharath.aato.core.AsrClient
+import page.sharath.aato.core.UtteranceFilter
 import page.sharath.aato.data.StreamStore
 import page.sharath.aato.ui.AatoHaptics
 import page.sharath.aato.ui.MainActivity
@@ -134,16 +136,36 @@ class AatoOverlayController(
     private var orbDismissedTemporarily = false
     private var externalImeVisible = false
 
-    // Surface 2: Live run dynamic pill (compact centered capsule + Stop circle)
+    // Surface 2: Live run dynamic pill (compact centered capsule + Live Mic + Stop circle)
     private var dockView: FrameLayout? = null
     private var dockLp: WindowManager.LayoutParams? = null
     private var statusTitle: TextView? = null
     private var statusSub: TextView? = null
     private var stepBadge: TextView? = null
     private var liveDot: View? = null
+    private var dockMicBtn: FrameLayout? = null
+    private var dockMicGlyph: OverlayGlyphView? = null
     private var dotAnim: ValueAnimator? = null
     private var snapAnim: ValueAnimator? = null
     private var dockedAtTop = false
+
+    // Surface 2b: Hands-Free Live Voice Pill (idle continuous VAD / Realtime steering surface)
+    private var liveVoiceController: AatoVoiceController? = null
+    @Volatile
+    private var liveVoiceActive = false
+    private var liveVoicePartial = ""
+    private var liveVoiceStatus = "Live · listening"
+    private var livePillView: FrameLayout? = null
+    private var livePillLp: WindowManager.LayoutParams? = null
+    private var livePillTitle: TextView? = null
+    private var livePillSub: TextView? = null
+    private var livePillDot: View? = null
+    private var livePillMicBtn: FrameLayout? = null
+    private var livePillDotAnim: ValueAnimator? = null
+    private var livePillSnapAnim: ValueAnimator? = null
+
+    val isLiveVoiceActive: Boolean
+        get() = liveVoiceActive
 
     // Surface 3: Collapsible Ask Takeover island / minimized edge pill / Choice card
     private var askView: LinearLayout? = null
@@ -334,6 +356,7 @@ class AatoOverlayController(
                 detachOrb(immediate = true)
                 detachDismissZone(immediate = true)
                 detachDock(immediate = true)
+                detachLiveVoicePill(immediate = true)
                 collapseDrawer(immediate = true)
                 dismissCompletionBanner(immediate = true)
                 removeAskViewsImmediate()
@@ -344,7 +367,11 @@ class AatoOverlayController(
                     startDotPulse()
                 } else {
                     restoreAskSurfaceIfPending()
-                    ensureIdleOrbIfAllowed()
+                    if (liveVoiceActive) {
+                        if (livePillView == null) attachLiveVoicePill()
+                    } else {
+                        ensureIdleOrbIfAllowed()
+                    }
                 }
             }
         }
@@ -360,6 +387,7 @@ class AatoOverlayController(
         Log.d("AatoOverlay", "setOnLockscreen=$locked")
         ui.post {
             if (locked) {
+                stopLiveVoiceModeInternal(immediate = true)
                 detachAllForSuspendOnMain()
             } else {
                 if (isSuspended || inOwnApp == true) return@post
@@ -368,7 +396,11 @@ class AatoOverlayController(
                     startDotPulse()
                 } else {
                     restoreAskSurfaceIfPending()
-                    ensureIdleOrbIfAllowed()
+                    if (liveVoiceActive) {
+                        if (livePillView == null) attachLiveVoicePill()
+                    } else {
+                        ensureIdleOrbIfAllowed()
+                    }
                 }
             }
         }
@@ -386,6 +418,7 @@ class AatoOverlayController(
         ui.post {
             if (protectedNow) {
                 telemetryOverlay.cancelImmediate()
+                stopLiveVoiceModeInternal(immediate = true)
                 if (!isActiveSession) {
                     detachOrb(immediate = true)
                     detachDismissZone(immediate = true)
@@ -403,6 +436,7 @@ class AatoOverlayController(
     fun isAnyOverlayAttached(): Boolean =
         orbView?.isAttachedToWindow == true ||
             dockView?.isAttachedToWindow == true ||
+            livePillView?.isAttachedToWindow == true ||
             askView?.isAttachedToWindow == true ||
             askMinPill?.isAttachedToWindow == true ||
             drawerRoot?.isAttachedToWindow == true ||
@@ -441,11 +475,16 @@ class AatoOverlayController(
             dismissAskOverlay(immediate = false)
             detachOrb(immediate = false)
             detachDismissZone(immediate = true)
+            detachLiveVoicePill(immediate = true)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 if (dockView == null) attachDock()
                 stepBadge?.text = ""
                 crossfadeText(statusTitle, initialStatus)
-                updateDockSub("Tap to steer · Drag to move", monospace = false)
+                updateDockSub(
+                    if (liveVoiceActive) liveVoicePartial.ifBlank { liveVoiceStatus } else "Tap to steer · Drag to move",
+                    monospace = false,
+                )
+                refreshDockMicVisual()
                 startDotPulse()
             }
             if (drawerRoot != null) refreshDrawerContent()
@@ -498,7 +537,7 @@ class AatoOverlayController(
             while (recentCliLines.size > 16) recentCliLines.removeFirst()
         }
         ui.post {
-            if (lastCliCommand.isNotEmpty()) {
+            if (!liveVoiceActive && lastCliCommand.isNotEmpty()) {
                 updateDockSub(lastCliCommand, monospace = true)
             }
             if (drawerRoot != null) refreshDrawerCliTail()
@@ -533,8 +572,12 @@ class AatoOverlayController(
             detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
-                ensureIdleOrbIfAllowed()
-                showCompletionBanner(chatId, title, body)
+                if (liveVoiceActive) {
+                    attachLiveVoicePill()
+                } else {
+                    ensureIdleOrbIfAllowed()
+                    showCompletionBanner(chatId, title, body)
+                }
             }
             if (drawerRoot != null) refreshDrawerContent()
         }
@@ -549,7 +592,9 @@ class AatoOverlayController(
         ui.post {
             detachDock(immediate = false)
             dismissAskOverlay(immediate = false)
-            if (inOwnApp != true && !isSuspended && !onLockscreen) ensureIdleOrbIfAllowed()
+            if (inOwnApp != true && !isSuspended && !onLockscreen) {
+                if (liveVoiceActive) attachLiveVoicePill() else ensureIdleOrbIfAllowed()
+            }
             if (drawerRoot != null) refreshDrawerContent()
         }
     }
@@ -588,6 +633,7 @@ class AatoOverlayController(
         telemetryOverlay.cancelImmediate()
 
         val hadAny = dockView != null ||
+            livePillView != null ||
             orbView != null ||
             askView != null ||
             askMinPill != null ||
@@ -620,6 +666,7 @@ class AatoOverlayController(
                         val lp = dockLp
                         if (v != null && lp != null && !v.isAttachedToWindow) {
                             runCatching { wm.addView(v, lp) }
+                            refreshDockMicVisual()
                             startDotPulse()
                         } else if (v == null) {
                             attachDock()
@@ -627,7 +674,18 @@ class AatoOverlayController(
                         }
                     } else {
                         restoreAskSurfaceIfPending()
-                        ensureIdleOrbIfAllowed()
+                        if (liveVoiceActive) {
+                            val lv = livePillView
+                            val llp = livePillLp
+                            if (lv != null && llp != null && !lv.isAttachedToWindow) {
+                                runCatching { wm.addView(lv, llp) }
+                                startLivePillDotPulse()
+                            } else if (lv == null) {
+                                attachLiveVoicePill()
+                            }
+                        } else {
+                            ensureIdleOrbIfAllowed()
+                        }
                     }
                 }
             }
@@ -642,6 +700,7 @@ class AatoOverlayController(
         dismissCompletionBanner(immediate = true)
         detachDismissZone(immediate = true)
         dockView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
+        livePillView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
         orbView?.let { if (it.isAttachedToWindow) runCatching { wm.removeViewImmediate(it) } }
         removeAskViewsImmediate()
         if (drawerRoot != null) collapseDrawer(immediate = true)
@@ -654,7 +713,9 @@ class AatoOverlayController(
         askMinimized = false
         telemetryOverlay.cancelImmediate()
         runOnMain {
+            stopLiveVoiceModeInternal(immediate = true)
             detachDock(immediate = true)
+            detachLiveVoicePill(immediate = true)
             detachOrb(immediate = true)
             detachDismissZone(immediate = true)
             collapseDrawer(immediate = true)
@@ -666,6 +727,7 @@ class AatoOverlayController(
     fun destroy() {
         hideAll()
         destroyVoiceController()
+        destroyLiveVoiceController()
         scope.cancel()
     }
 
@@ -962,14 +1024,14 @@ class AatoOverlayController(
     }
 
     private fun ensureIdleOrbIfAllowed() {
-        if (isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || liveVoiceActive || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         if (!AatoApp.instance.prefs.floatingBubbleEnabled) return
         if (orbView == null) attachOrb() else refreshOrbVisual()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
-        if (orbView != null || isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
+        if (orbView != null || isSuspended || onLockscreen || inOwnApp == true || inProtectedApp || isActiveSession || liveVoiceActive || drawerRoot != null || askView != null || askMinPill != null || orbDismissedTemporarily) return
         val size = px(52)
         val hasPendingAsk = activeAskPayload != null || AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         orbTucked = false
@@ -1012,8 +1074,17 @@ class AatoOverlayController(
         var startX = 0
         var startY = 0
         var dragged = false
+        var longPressed = false
         var overDismiss = false
         var vt: VelocityTracker? = null
+        val longPressRunnable = Runnable {
+            if (!dragged && orbDragging) {
+                longPressed = true
+                orbDragging = false
+                AatoHaptics.confirm(orb)
+                toggleLiveVoiceMode(orb)
+            }
+        }
 
         orb.setOnTouchListener { v, ev ->
             val curSw = screenWidthPx()
@@ -1025,6 +1096,7 @@ class AatoOverlayController(
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     ui.removeCallbacks(orbIdleTuckRunnable)
+                    ui.removeCallbacks(longPressRunnable)
                     orbSnapAnim?.cancel()
                     orbTucked = false
                     orbDragging = true
@@ -1033,19 +1105,23 @@ class AatoOverlayController(
                     startX = lp.x
                     startY = lp.y
                     dragged = false
+                    longPressed = false
                     overDismiss = false
                     vt?.recycle()
                     vt = VelocityTracker.obtain()
                     addRawMovement(vt, ev)
+                    ui.postDelayed(longPressRunnable, 460L)
                     v.animate().scaleX(0.90f).scaleY(0.90f).alpha(1f).setDuration(90L).setInterpolator(expoOut).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (longPressed) return@setOnTouchListener true
                     addRawMovement(vt, ev)
                     val dx = ev.rawX - downX
                     val dy = ev.rawY - downY
                     if (!dragged && (abs(dx) > px(8) || abs(dy) > px(8))) {
                         dragged = true
+                        ui.removeCallbacks(longPressRunnable)
                         showDismissZone()
                     }
                     if (dragged) {
@@ -1077,12 +1153,17 @@ class AatoOverlayController(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    ui.removeCallbacks(longPressRunnable)
                     orbDragging = false
                     addRawMovement(vt, ev)
                     vt?.computeCurrentVelocity(1000)
                     val vx = vt?.xVelocity ?: 0f
                     vt?.recycle()
                     vt = null
+                    if (longPressed) {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(120L).setInterpolator(expoOut).start()
+                        return@setOnTouchListener true
+                    }
 
                     if (dragged && overDismiss) {
                         AatoHaptics.confirm(v)
@@ -1423,11 +1504,15 @@ class AatoOverlayController(
             ellipsize = TextUtils.TruncateAt.END
         }
         val sub = TextView(service).apply {
-            val initSub = lastCliCommand.ifBlank { "Tap to steer · Drag to move" }
+            val initSub = when {
+                liveVoiceActive -> liveVoicePartial.ifBlank { liveVoiceStatus }
+                lastCliCommand.isNotBlank() -> lastCliCommand
+                else -> "Tap to steer · Mic for live voice"
+            }
             text = initSub
-            setTextColor(t.subInk)
+            setTextColor(if (liveVoiceActive) t.emerald else t.subInk)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = if (lastCliCommand.isNotBlank()) Typeface.MONOSPACE else Typeface.DEFAULT
+            typeface = if (!liveVoiceActive && lastCliCommand.isNotBlank()) Typeface.MONOSPACE else Typeface.DEFAULT
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -1441,9 +1526,29 @@ class AatoOverlayController(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             fontFeatureSettings = "tnum"
-            setPadding(px(8), 0, px(8), 0)
+            setPadding(px(6), 0, px(6), 0)
         }
         capsule.addView(badge)
+
+        val micGlyph = OverlayGlyphView(
+            service,
+            OverlayGlyphView.Glyph.MIC,
+            if (liveVoiceActive) t.emerald else t.ink,
+        )
+        val micBtn = FrameLayout(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
+                if (liveVoiceActive) setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
+            }
+            contentDescription = if (liveVoiceActive) "Stop live voice" else "Start live voice steering"
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                toggleLiveVoiceMode(v)
+            }
+        }
+        micBtn.addView(micGlyph, FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER))
+        capsule.addView(micBtn, LinearLayout.LayoutParams(px(36), px(36)).apply { marginEnd = px(6) })
 
         val stopBtn = FrameLayout(service).apply {
             background = GradientDrawable().apply {
@@ -1461,7 +1566,7 @@ class AatoOverlayController(
             OverlayGlyphView(service, OverlayGlyphView.Glyph.STOP, t.danger),
             FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
         )
-        capsule.addView(stopBtn, LinearLayout.LayoutParams(px(38), px(38)))
+        capsule.addView(stopBtn, LinearLayout.LayoutParams(px(36), px(36)))
 
         host.addView(capsule, FrameLayout.LayoutParams(capsuleW, capsuleH, Gravity.CENTER))
 
@@ -1566,6 +1671,8 @@ class AatoOverlayController(
             statusSub = sub
             stepBadge = badge
             liveDot = dot
+            dockMicBtn = micBtn
+            dockMicGlyph = micGlyph
             if (isAnimationsEnabled()) {
                 host.alpha = 0f
                 host.scaleX = 0.94f
@@ -1595,6 +1702,8 @@ class AatoOverlayController(
         statusSub = null
         stepBadge = null
         liveDot = null
+        dockMicBtn = null
+        dockMicGlyph = null
 
         if (immediate || !isAnimationsEnabled() || !dock.isAttachedToWindow) {
             if (dock.isAttachedToWindow) runCatching { wm.removeViewImmediate(dock) }
@@ -2153,6 +2262,21 @@ class AatoOverlayController(
                         val combined = if (voicePreText.isBlank()) clean else "$voicePreText $clean"
                         inp.setText(combined)
                         inp.setSelection(combined.length)
+                        if (AatoApp.instance.prefs.asrAutoSendInComposer && voicePreText.isBlank()) {
+                            voiceListening = false
+                            updateDrawerSendButton()
+                            val targetChat = drawerSelectedChatId.ifBlank { AatoApp.instance.chats.activeChatId.value }
+                            val isRunningThis = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
+                            inp.setText("")
+                            AatoAgentService.sendPrompt(
+                                context = service,
+                                prompt = combined,
+                                chatId = targetChat,
+                                resumingFromBackground = true,
+                            )
+                            if (!isRunningThis) collapseDrawer(immediate = false)
+                            return@post
+                        }
                     }
                     voiceListening = false
                     updateDrawerSendButton()
@@ -2190,12 +2314,517 @@ class AatoOverlayController(
                         it.scaleY = 1f
                     }
                     updateDrawerSendButton()
-                    showDrawerTransientHint(errMsg.ifBlank { "Voice unavailable" }, openAppOnTap = false)
+                    showDrawerTransientHint(errMsg.ifBlank { "Voice unavailable" }, openAppOnTap = errMsg.contains("Settings", ignoreCase = true) || errMsg.contains("permission", ignoreCase = true))
+                }
+            },
+            onStatus = { statusText ->
+                ui.post {
+                    if (voiceListening || statusText.contains("Transcribing", ignoreCase = true)) {
+                        drawerStatusLabel?.apply {
+                            visibility = View.VISIBLE
+                            setTextColor(resolveOverlayPalette().emerald)
+                            text = statusText
+                        }
+                    }
                 }
             },
         )
         voiceController = vc
         return vc
+    }
+
+    // -------------------------------------------------------------------------
+    // Hands-Free Live Voice Mode (Continuous VAD / Realtime Streaming Steering)
+    // -------------------------------------------------------------------------
+
+    fun stopLiveVoiceMode() {
+        runOnMain {
+            stopLiveVoiceModeInternal(immediate = false)
+            if (!isSuspended && !onLockscreen && inOwnApp != true && !isActiveSession && drawerRoot == null) {
+                ensureIdleOrbIfAllowed()
+            }
+        }
+    }
+
+    private fun stopLiveVoiceModeInternal(immediate: Boolean) {
+        liveVoiceActive = false
+        liveVoicePartial = ""
+        liveVoiceStatus = "Live · listening"
+        liveVoiceController?.stop()
+        detachLiveVoicePill(immediate = immediate)
+        refreshDockMicVisual()
+    }
+
+    private fun destroyLiveVoiceController() {
+        liveVoiceActive = false
+        liveVoiceController?.destroy()
+        liveVoiceController = null
+    }
+
+    private fun ensureLiveVoiceController(): AatoVoiceController {
+        liveVoiceController?.let { return it }
+        val vc = AatoVoiceController(
+            context = service,
+            mode = AatoVoiceController.Mode.CONTINUOUS_LIVE,
+            onPartial = { partial ->
+                ui.post {
+                    if (!liveVoiceActive) return@post
+                    liveVoicePartial = partial
+                    updateLiveVoiceUiTexts()
+                }
+            },
+            onFinal = { utterance ->
+                ui.post {
+                    if (!liveVoiceActive) return@post
+                    liveVoicePartial = ""
+                    handleLiveVoiceUtterance(utterance)
+                }
+            },
+            onRms = { rms ->
+                ui.post {
+                    if (!liveVoiceActive) return@post
+                    val s = 1f + rms.coerceIn(0f, 1f) * 0.14f
+                    dockMicBtn?.let {
+                        it.scaleX = s
+                        it.scaleY = s
+                    }
+                    livePillMicBtn?.let {
+                        it.scaleX = s
+                        it.scaleY = s
+                    }
+                }
+            },
+            onStateChanged = { active ->
+                ui.post {
+                    if (!active && liveVoiceActive) {
+                        liveVoiceActive = false
+                        detachLiveVoicePill(immediate = false)
+                        refreshDockMicVisual()
+                        if (!isActiveSession && drawerRoot == null) ensureIdleOrbIfAllowed()
+                    } else {
+                        refreshDockMicVisual()
+                    }
+                }
+            },
+            onError = { errMsg ->
+                ui.post {
+                    val clean = errMsg.ifBlank { "Voice ASR unavailable" }
+                    liveVoiceActive = false
+                    liveVoicePartial = ""
+                    detachLiveVoicePill(immediate = false)
+                    refreshDockMicVisual()
+                    if (isActiveSession) {
+                        updateDockSub(clean, monospace = false)
+                    } else {
+                        ensureIdleOrbIfAllowed()
+                        showCompletionBanner(
+                            AatoApp.instance.chats.activeChatId.value,
+                            "Voice & ASR",
+                            clean,
+                        )
+                    }
+                }
+            },
+            onStatus = { status ->
+                ui.post {
+                    if (!liveVoiceActive) return@post
+                    liveVoiceStatus = status
+                    updateLiveVoiceUiTexts()
+                }
+            },
+        )
+        liveVoiceController = vc
+        return vc
+    }
+
+    private fun toggleLiveVoiceMode(triggerView: View? = null) {
+        if (liveVoiceActive) {
+            triggerView?.let { AatoHaptics.tick(it) }
+            stopLiveVoiceMode()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            service,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            triggerView?.let { AatoHaptics.reject(it) }
+            if (drawerRoot != null) {
+                showDrawerTransientHint("Enable mic in Aato", openAppOnTap = true)
+            } else {
+                showCompletionBanner(
+                    AatoApp.instance.chats.activeChatId.value,
+                    "Mic permission needed",
+                    "Open Aato → Settings → Voice & ASR to grant microphone access.",
+                )
+            }
+            return
+        }
+
+        // Stop single-shot drawer voice if active
+        if (voiceListening) {
+            voiceController?.stop()
+            voiceListening = false
+        }
+
+        val started = ensureLiveVoiceController().start()
+        if (!started) {
+            triggerView?.let { AatoHaptics.reject(it) }
+            return
+        }
+
+        triggerView?.let { AatoHaptics.confirm(it) }
+        liveVoiceActive = true
+        liveVoicePartial = ""
+        liveVoiceStatus = "Live · ${AsrClient.engineDisplayName(AatoApp.instance.prefs.asrEngine)}"
+
+        if (drawerRoot != null) {
+            collapseDrawer(immediate = false)
+        }
+        detachOrb(immediate = false)
+        dismissCompletionBanner(immediate = true)
+
+        if (isActiveSession) {
+            refreshDockMicVisual()
+            updateLiveVoiceUiTexts()
+        } else {
+            attachLiveVoicePill()
+        }
+    }
+
+    private fun handleLiveVoiceUtterance(rawText: String) {
+        val text = UtteranceFilter.clean(rawText)
+        if (text.isEmpty()) return
+
+        if (UtteranceFilter.isQuickStopCommand(text)) {
+            onStopRequested()
+            liveVoiceStatus = "Stopped · still listening"
+            updateLiveVoiceUiTexts()
+            return
+        }
+
+        val targetChat = activeAskChatId
+            ?: activeRunChatId.takeIf { it.isNotBlank() }
+            ?: AatoApp.instance.chats.activeChatId.value
+
+        if (activeAskPayload != null && activeAskChatId != null) {
+            dismissAskOverlay(immediate = false)
+            AatoAgentService.sendPrompt(
+                context = service,
+                prompt = text,
+                chatId = targetChat,
+                approveNextAction = true,
+                resumingFromBackground = true,
+            )
+            liveVoiceStatus = "Replied: ${text.take(36)}"
+            updateLiveVoiceUiTexts()
+            return
+        }
+
+        val wasRunning = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
+        AatoAgentService.sendPrompt(
+            context = service,
+            prompt = text,
+            chatId = targetChat,
+            resumingFromBackground = true,
+        )
+        liveVoiceStatus = if (wasRunning) "Steered: ${text.take(36)}" else "Sent: ${text.take(36)}"
+        updateLiveVoiceUiTexts()
+    }
+
+    private fun refreshDockMicVisual() {
+        val btn = dockMicBtn ?: return
+        val glyph = dockMicGlyph ?: return
+        val t = resolveOverlayPalette()
+        (btn.background as? GradientDrawable)?.apply {
+            setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
+            if (liveVoiceActive) {
+                setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
+            } else {
+                setStroke(0, 0)
+            }
+        }
+        glyph.setGlyph(OverlayGlyphView.Glyph.MIC, if (liveVoiceActive) t.emerald else t.ink)
+        btn.contentDescription = if (liveVoiceActive) "Stop live voice" else "Start live voice steering"
+        if (!liveVoiceActive) {
+            btn.scaleX = 1f
+            btn.scaleY = 1f
+            val subText = lastCliCommand.ifBlank { "Tap to steer · Mic for live voice" }
+            statusSub?.setTextColor(t.subInk)
+            updateDockSub(subText, monospace = lastCliCommand.isNotBlank())
+        } else {
+            statusSub?.setTextColor(t.emerald)
+            updateLiveVoiceUiTexts()
+        }
+    }
+
+    private fun updateLiveVoiceUiTexts() {
+        val t = resolveOverlayPalette()
+        val display = if (liveVoicePartial.isNotBlank()) "“$liveVoicePartial”" else liveVoiceStatus
+        if (isActiveSession) {
+            statusSub?.setTextColor(t.emerald)
+            updateDockSub(display, monospace = false)
+        }
+        livePillTitle?.text = if (liveVoicePartial.isNotBlank()) {
+            "“$liveVoicePartial”"
+        } else {
+            "Live voice · speak to act"
+        }
+        livePillSub?.text = liveVoiceStatus
+    }
+
+    private fun startLivePillDotPulse() {
+        livePillDotAnim?.cancel()
+        val dot = livePillDot ?: return
+        if (!isAnimationsEnabled()) {
+            dot.alpha = 1f
+            return
+        }
+        livePillDotAnim = ValueAnimator.ofFloat(0.32f, 1.0f).apply {
+            duration = 820L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            addUpdateListener { dot.alpha = it.animatedValue as Float }
+            start()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachLiveVoicePill() {
+        if (livePillView != null) {
+            if (livePillView?.isAttachedToWindow == true) {
+                updateLiveVoiceUiTexts()
+                return
+            }
+            livePillView = null
+        }
+        if (inOwnApp == true || isActiveSession || !liveVoiceActive || isSuspended || onLockscreen) return
+
+        val t = resolveOverlayPalette()
+        val sw = screenWidthPx()
+        val capsuleW = computeDockCapsuleWidth(sw)
+        val capsuleH = px(52)
+
+        val host = FrameLayout(service).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(px(8), px(4), px(8), px(8))
+        }
+
+        val capsule = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = 12f * dp
+            setPadding(px(14), 0, px(7), 0)
+            background = GradientDrawable().apply {
+                setColor(t.pillGlass)
+                cornerRadius = 26f * dp
+                setStroke(maxOf(hairlinePx, (1.1f * dp).toInt()), t.emeraldStroke)
+            }
+        }
+
+        val micBadge = FrameLayout(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.emeraldTint)
+                setStroke(maxOf(1, (1.0f * dp).toInt()), t.emerald)
+            }
+            addView(
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, t.emerald),
+                FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
+            )
+        }
+        capsule.addView(micBadge, LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(10) })
+
+        val dot = View(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.emerald)
+            }
+        }
+        capsule.addView(dot, LinearLayout.LayoutParams(px(6), px(6)).apply { marginEnd = px(8) })
+
+        val textCol = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(service).apply {
+            text = if (liveVoicePartial.isNotBlank()) "“$liveVoicePartial”" else "Live voice · speak to act"
+            setTextColor(t.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val sub = TextView(service).apply {
+            text = liveVoiceStatus
+            setTextColor(t.emerald)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(title)
+        textCol.addView(sub)
+        capsule.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val closeBtn = FrameLayout(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(t.surfaceRaised)
+            }
+            contentDescription = "Stop live voice"
+            attachPressSpring(0.88f)
+            setOnClickListener { v ->
+                AatoHaptics.tick(v)
+                stopLiveVoiceMode()
+            }
+        }
+        closeBtn.addView(
+            OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, t.ink),
+            FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER),
+        )
+        capsule.addView(closeBtn, LinearLayout.LayoutParams(px(36), px(36)).apply { marginStart = px(6) })
+
+        host.addView(capsule, FrameLayout.LayoutParams(capsuleW, capsuleH, Gravity.CENTER))
+
+        val sh = screenHeightPx()
+        val hostEstH = capsuleH + px(12)
+        val initialY = if (dockedAtTop) topRestOffsetPx() else (sh - bottomRestOffsetPx() - hostEstH)
+        val lp = WindowManager.LayoutParams(
+            capsuleW + px(16),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = initialY
+        }
+
+        var downRawY = 0f
+        var startLpY = 0
+        var moved = false
+        var vt: VelocityTracker? = null
+        capsule.setOnTouchListener { v, ev ->
+            val curSh = screenHeightPx()
+            val topRest = topRestOffsetPx()
+            val pillH = host.height.takeIf { it > 0 } ?: hostEstH
+            val botRest = (curSh - bottomRestOffsetPx() - pillH).coerceAtLeast(topRest)
+            val midY = (topRest + botRest) / 2
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    livePillSnapAnim?.cancel()
+                    downRawY = ev.rawY
+                    startLpY = lp.y
+                    moved = false
+                    vt?.recycle()
+                    vt = VelocityTracker.obtain()
+                    addRawMovement(vt, ev)
+                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90L).setInterpolator(expoOut).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    addRawMovement(vt, ev)
+                    val dy = ev.rawY - downRawY
+                    if (!moved && abs(dy) > px(10)) moved = true
+                    if (moved) {
+                        lp.y = (startLpY + dy.toInt()).coerceIn(topRest, botRest)
+                        if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    addRawMovement(vt, ev)
+                    vt?.computeCurrentVelocity(1000)
+                    val vy = vt?.yVelocity ?: 0f
+                    vt?.recycle()
+                    vt = null
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(expoOut).start()
+                    if (moved) {
+                        val flickThreshold = 520f * dp
+                        dockedAtTop = when {
+                            vy < -flickThreshold -> true
+                            vy > flickThreshold -> false
+                            else -> lp.y < midY
+                        }
+                        val targetY = if (dockedAtTop) topRest else botRest
+                        livePillSnapAnim?.cancel()
+                        livePillSnapAnim = animateSpring(
+                            from = lp.y.toFloat(),
+                            to = targetY.toFloat(),
+                            initialVelPxPerSec = vy,
+                            onUpdate = { y ->
+                                lp.y = y.toInt()
+                                if (host.isAttachedToWindow) runCatching { wm.updateViewLayout(host, lp) }
+                            },
+                        )
+                    } else {
+                        AatoHaptics.tick(v)
+                        openFloatingChatDrawer(AatoApp.instance.chats.activeChatId.value)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        runCatching {
+            wm.addView(host, lp)
+            livePillView = host
+            livePillLp = lp
+            livePillTitle = title
+            livePillSub = sub
+            livePillDot = dot
+            livePillMicBtn = micBadge
+            startLivePillDotPulse()
+            if (isAnimationsEnabled()) {
+                host.alpha = 0f
+                host.scaleX = 0.94f
+                host.scaleY = 0.94f
+                host.translationY = if (dockedAtTop) -px(18).toFloat() else px(18).toFloat()
+                host.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(200L)
+                    .setInterpolator(expoOut)
+                    .start()
+            }
+        }
+    }
+
+    private fun detachLiveVoicePill(immediate: Boolean = false) {
+        livePillDotAnim?.cancel()
+        livePillDotAnim = null
+        livePillSnapAnim?.cancel()
+        livePillSnapAnim = null
+        val pill = livePillView ?: return
+        livePillView = null
+        livePillLp = null
+        livePillTitle = null
+        livePillSub = null
+        livePillDot = null
+        livePillMicBtn = null
+        if (immediate || !isAnimationsEnabled() || !pill.isAttachedToWindow) {
+            if (pill.isAttachedToWindow) runCatching { wm.removeViewImmediate(pill) }
+            return
+        }
+        val slideTarget = if (dockedAtTop) -px(18).toFloat() else px(18).toFloat()
+        pill.animate().cancel()
+        pill.animate()
+            .alpha(0f)
+            .translationY(slideTarget)
+            .scaleX(0.95f)
+            .scaleY(0.95f)
+            .setDuration(145L)
+            .setInterpolator(expoOut)
+            .withEndAction {
+                if (pill.isAttachedToWindow) runCatching { wm.removeViewImmediate(pill) }
+            }
+            .start()
     }
 
     private fun destroyVoiceController() {
@@ -2504,6 +3133,24 @@ class AatoOverlayController(
             }
             tabScroll.addView(tabs)
             topRow.addView(tabScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+
+            val liveVoiceBtn = FrameLayout(service).apply {
+                contentDescription = if (liveVoiceActive) "Stop hands-free live voice" else "Start hands-free live voice"
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (liveVoiceActive) t.emeraldTint else t.surfaceRaised)
+                    if (liveVoiceActive) setStroke(maxOf(1, (1.1f * dp).toInt()), t.emerald)
+                }
+                addView(
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, if (liveVoiceActive) t.emerald else t.ink),
+                    FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER),
+                )
+                attachPressSpring(0.90f)
+                setOnClickListener { v ->
+                    toggleLiveVoiceMode(v)
+                }
+            }
+            topRow.addView(liveVoiceBtn, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(6) })
 
             val newChatBtn = FrameLayout(service).apply {
                 contentDescription = "New chat"
@@ -3437,7 +4084,7 @@ class AatoOverlayController(
 
         val restoreOrbIfNeeded = {
             if (!isSuspended && inOwnApp != true && !isActiveSession) {
-                ensureIdleOrbIfAllowed()
+                if (liveVoiceActive) attachLiveVoicePill() else ensureIdleOrbIfAllowed()
             }
         }
 

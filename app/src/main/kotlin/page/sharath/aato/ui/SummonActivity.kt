@@ -163,6 +163,7 @@ class SummonActivity : ComponentActivity() {
                 var voiceListening by remember { mutableStateOf(false) }
                 var voiceRms by remember { mutableFloatStateOf(0f) }
                 var voicePrefix by remember { mutableStateOf("") }
+                var voiceStatus by remember { mutableStateOf("Listening…") }
                 var voiceError by remember { mutableStateOf<String?>(null) }
 
                 val voiceController = remember(ctx) {
@@ -172,12 +173,32 @@ class SummonActivity : ComponentActivity() {
                             prompt = if (voicePrefix.isBlank()) partial else "$voicePrefix $partial"
                         },
                         onFinal = { finalText ->
-                            prompt = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
+                            val combined = if (voicePrefix.isBlank()) finalText else "$voicePrefix $finalText"
+                            prompt = combined
                             AatoHaptics.confirm(view)
+                            if (AatoApp.instance.prefs.asrAutoSendInComposer && voicePrefix.isBlank() && combined.isNotBlank() && !dismissing) {
+                                dismissing = true
+                                AatoAgentService.sendPrompt(
+                                    context = this@SummonActivity,
+                                    prompt = combined,
+                                    imageBase64 = encodedImageB64,
+                                    resumingFromBackground = true,
+                                )
+                                visible = false
+                                scope.launch {
+                                    delay(180L)
+                                    finish()
+                                    overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                                }
+                            }
                         },
                         onRms = { rms -> voiceRms = rms },
-                        onStateChanged = { active -> voiceListening = active },
+                        onStateChanged = { active ->
+                            voiceListening = active
+                            if (!active) voiceStatus = "Listening…"
+                        },
                         onError = { msg -> voiceError = msg },
+                        onStatus = { status -> voiceStatus = status },
                     )
                 }
 
@@ -436,7 +457,7 @@ class SummonActivity : ComponentActivity() {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when {
-                                                voiceListening -> "Listening…"
+                                                voiceListening -> voiceStatus
                                                 encodingImage -> "Preparing shared image…"
                                                 sharedImageUri != null -> "Receipt / image attached"
                                                 currentApp.isNotBlank() -> "$currentApp in view"
