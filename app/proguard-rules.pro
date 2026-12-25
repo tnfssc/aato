@@ -10,4 +10,6 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 -dontwarn org.json.**

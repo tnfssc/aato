@@ -10,12 +10,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.quicksettings.TileService
 import android.util.Log
 import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import page.sharath.aato.AatoApp
 import page.sharath.aato.R
@@ -181,6 +183,81 @@ object AatoControlManager {
         )
     }
 
+    /**
+     * Authoritative check for Notification Access on Android 15/16.
+     * Uses `NotificationManager.isNotificationListenerAccessGranted` (API 27+) and
+     * `NotificationManagerCompat.getEnabledListenerPackages` rather than relying solely on the
+     * in-memory `onListenerConnected()` flag or restricted `Settings.Secure` strings.
+     */
+    fun isNotificationAccessGranted(ctx: Context): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val grantedByNm = runCatching {
+            nm?.isNotificationListenerAccessGranted(notifComponent(ctx)) == true
+        }.getOrDefault(false)
+        if (grantedByNm) return true
+        val grantedByCompat = runCatching {
+            ctx.packageName in NotificationManagerCompat.getEnabledListenerPackages(ctx)
+        }.getOrDefault(false)
+        if (grantedByCompat) return true
+        return isNotifListenerEnabledInSettings(ctx)
+    }
+
+    /**
+     * If Notification Access is granted in Android Settings but `AatoNotificationListener` is not
+     * currently bound (common after APK updates, Doze, or component re-enabling), requests an
+     * immediate OS rebind via `NotificationListenerService.requestRebind()`.
+     */
+    fun syncNotificationListenerBinding(ctx: Context): Boolean {
+        val prefs = AatoApp.instance.prefs
+        if (prefs.bankingPausedByUser && prefs.pauseNotificationsInBankingSafe) {
+            return false
+        }
+        val granted = isNotificationAccessGranted(ctx)
+        if (granted) {
+            ensureNotificationComponentEnabled(ctx)
+            if (!AatoNotificationListener.connected.value) {
+                runCatching {
+                    NotificationListenerService.requestRebind(notifComponent(ctx))
+                }.onFailure { err ->
+                    Log.w(TAG, "requestRebind for AatoNotificationListener failed", err)
+                }
+            }
+        }
+        return granted
+    }
+
+    /**
+     * Opens Android's Accessibility Settings with `:settings:fragment_args_key` deep-link extras
+     * so Pixel/AOSP/OneUI jump straight to & highlight "Aato Control".
+     */
+    fun openAccessibilitySettingsForAato(ctx: Context) {
+        ensureAccessibilityComponentEnabled(ctx)
+        val key = "${ctx.packageName}/${AatoAccessibilityService::class.java.name}"
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(":settings:fragment_args_key", key)
+            putExtra(
+                ":settings:show_fragment_args",
+                Bundle().apply { putString(":settings:fragment_args_key", key) },
+            )
+        }
+        runCatching { ctx.startActivity(intent) }
+    }
+
+    fun openNotificationListenerSettingsForAato(ctx: Context) {
+        ensureNotificationComponentEnabled(ctx)
+        val key = "${ctx.packageName}/${AatoNotificationListener::class.java.name}"
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(":settings:fragment_args_key", key)
+            putExtra(
+                ":settings:show_fragment_args",
+                Bundle().apply { putString(":settings:fragment_args_key", key) },
+            )
+        }
+        runCatching { ctx.startActivity(intent) }
+    }
+
     fun isProtectedBankingApp(ctx: Context, packageName: String, appLabel: String = ""): Boolean {
         if (packageName.isBlank() || packageName == ctx.packageName) return false
         val prefs = AatoApp.instance.prefs
@@ -262,7 +339,7 @@ object AatoControlManager {
         disableComponent: Boolean = AatoApp.instance.prefs.deepBankingShieldEnabled,
     ) = synchronized(lock) {
         val prefs = AatoApp.instance.prefs
-        val currentlyGranted = AatoNotificationListener.connected.value || isNotifListenerEnabledInSettings(ctx)
+        val currentlyGranted = AatoNotificationListener.connected.value || isNotificationAccessGranted(ctx)
         if (currentlyGranted) {
             prefs.wasNotifListenerEnabledBeforePause = true
         }
@@ -384,6 +461,7 @@ object AatoControlManager {
             AatoAgentService.stopActiveRun(ctx)
         }
         app.prefs.bankingPausedByUser = true
+        app.prefs.bankingPausedReasonApp = reasonAppLabel.orEmpty()
         val deep = app.prefs.deepBankingShieldEnabled
         val disabled = disableService(ctx, disableComponent = deep)
         if (app.prefs.pauseNotificationsInBankingSafe) {
@@ -399,10 +477,11 @@ object AatoControlManager {
     /**
      * Resumes Screen Control & Notification Listener from Banking Safe pause.
      * Re-enables components first, then immediately restores bindings via `WRITE_SECURE_SETTINGS`
-     * if granted, or opens Android's Accessibility Settings directly with Aato visible.
+     * if granted, or deep-links straight to Aato Control in Android Accessibility Settings.
      */
     fun resumeControl(ctx: Context): Boolean {
         AatoApp.instance.prefs.bankingPausedByUser = false
+        AatoApp.instance.prefs.bankingPausedReasonApp = ""
         cancelPausedNotification(ctx)
         ensureAccessibilityComponentEnabled(ctx)
         resumeNotificationListener(ctx)
@@ -411,18 +490,14 @@ object AatoControlManager {
             requestTileRefresh(ctx)
             return ok
         }
-        runCatching {
-            ctx.startActivity(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }
+        openAccessibilitySettingsForAato(ctx)
         requestTileRefresh(ctx)
         return false
     }
 
     fun onServiceConnected(ctx: Context) {
         AatoApp.instance.prefs.bankingPausedByUser = false
+        AatoApp.instance.prefs.bankingPausedReasonApp = ""
         cancelPausedNotification(ctx)
         requestTileRefresh(ctx)
     }

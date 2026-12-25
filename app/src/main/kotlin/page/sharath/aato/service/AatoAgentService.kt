@@ -82,7 +82,35 @@ class AatoAgentService : Service() {
             alreadyAppended: Boolean = false,
         ) {
             val targetChatId = chatId?.takeIf { it.isNotBlank() } ?: AatoApp.instance.chats.activeChatId.value
-            val live = AatoApp.instance.liveState.value
+            val app = AatoApp.instance
+            val live = app.liveState.value
+
+            // If Screen Control was paused for banking and On-Demand auto-enable isn't active,
+            // queue the prompt instead of failing with an error — flipping Control back on auto-runs it!
+            val onDemandReady = app.prefs.onDemandControlEnabled &&
+                AatoControlManager.hasSecureSettingsPermission(context)
+            if (!AatoAccessibilityService.connected.value && !onDemandReady && app.prefs.bankingPausedByUser) {
+                if (!alreadyAppended) {
+                    app.chats.append(
+                        targetChatId,
+                        StreamStore.Entry(
+                            kind = StreamStore.Kind.USER,
+                            body = prompt,
+                            meta = if (imageBase64 != null) "image" else "",
+                        ),
+                    )
+                }
+                app.queuePendingPrompt(
+                    AatoApp.PendingPrompt(
+                        chatId = targetChatId,
+                        prompt = prompt,
+                        imageBase64 = imageBase64,
+                        imageMime = imageMime,
+                        approveNextAction = approveNextAction,
+                    ),
+                )
+                return
+            }
 
             // Pi-style mid-run steering: if this exact chat is already running, steer it in-place without killing!
             val svc = activeInstance

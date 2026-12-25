@@ -204,7 +204,7 @@ class AatoPrefs(context: Context) {
         }
 
     var autoPauseForBankingApps: Boolean
-        get() = prefs.getBoolean("banking_auto_pause", true)
+        get() = prefs.getBoolean("banking_auto_pause", false)
         set(v) {
             prefs.edit().putBoolean("banking_auto_pause", v).apply()
             bump()
@@ -223,9 +223,16 @@ class AatoPrefs(context: Context) {
         }
 
     var pauseNotificationsInBankingSafe: Boolean
-        get() = prefs.getBoolean("banking_pause_notifs", true)
+        get() = prefs.getBoolean("banking_pause_notifs", false)
         set(v) {
             prefs.edit().putBoolean("banking_pause_notifs", v).apply()
+            bump()
+        }
+
+    var bankingPausedReasonApp: String
+        get() = prefs.getString("banking_paused_reason_app", "")?.trim().orEmpty()
+        set(v) {
+            prefs.edit().putString("banking_paused_reason_app", v.trim()).apply()
             bump()
         }
 

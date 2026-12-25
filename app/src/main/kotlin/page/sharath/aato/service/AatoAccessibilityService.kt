@@ -107,13 +107,28 @@ class AatoAccessibilityService : AccessibilityService() {
         val activeNow = AatoApp.instance.liveState.value.running || AatoMcpService.state.value.running
         setAutomationProfileActive(activeNow)
         AatoControlManager.onServiceConnected(this)
+        val pending = AatoApp.instance.consumePendingPrompt()
+        if (pending != null) {
+            ui.postDelayed({
+                AatoAgentService.sendPrompt(
+                    context = applicationContext,
+                    prompt = pending.prompt,
+                    chatId = pending.chatId,
+                    imageBase64 = pending.imageBase64,
+                    imageMime = pending.imageMime,
+                    approveNextAction = pending.approveNextAction,
+                    resumingFromBackground = !page.sharath.aato.ui.MainActivity.isForeground,
+                    alreadyAppended = true,
+                )
+            }, 350L)
+        }
         val lockFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_USER_UNLOCKED)
         }
         runCatching {
-            registerReceiver(screenLockReceiver, lockFilter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(screenLockReceiver, lockFilter, RECEIVER_EXPORTED)
             lockReceiverRegistered = true
         }
         overlay.setOnLockscreen(AatoControlManager.isDeviceLocked(this))
@@ -159,6 +174,21 @@ class AatoAccessibilityService : AccessibilityService() {
             pkg != "com.android.systemui" &&
             !pkg.contains("inputmethod", ignoreCase = true)
 
+    private fun handleForegroundPackageChanged(pkg: String, cls: String) {
+        if (pkg == lastForegroundPackage && cls.isEmpty()) return
+        lastForegroundPackage = pkg
+        if (cls.isNotEmpty()) lastForegroundClass = cls
+        val label = resolveAppLabel(pkg)
+        val isBank = AatoControlManager.isProtectedBankingApp(this, pkg, label)
+        if (::overlay.isInitialized) {
+            overlay.setInProtectedApp(isBank && AatoApp.instance.prefs.hideOverlayInBankingApps)
+        }
+        val idle = !AatoApp.instance.liveState.value.running && !AatoMcpService.state.value.running
+        if (isBank && idle && AatoApp.instance.prefs.autoPauseForBankingApps) {
+            AatoControlManager.pauseForBanking(this, reasonAppLabel = label)
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val locked = AatoControlManager.isDeviceLocked(this)
@@ -173,17 +203,7 @@ class AatoAccessibilityService : AccessibilityService() {
                 val isImeWin = pkg.isNotBlank() &&
                     windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.root?.packageName?.toString() == pkg } == true
                 if (isRealAppPackage(pkg) && !isImeWin && pkg != packageName) {
-                    lastForegroundPackage = pkg
-                    lastForegroundClass = event.className?.toString().orEmpty()
-                    val label = resolveAppLabel(pkg)
-                    val isBank = AatoControlManager.isProtectedBankingApp(this, pkg, label)
-                    if (::overlay.isInitialized) {
-                        overlay.setInProtectedApp(isBank && AatoApp.instance.prefs.hideOverlayInBankingApps)
-                    }
-                    val idle = !AatoApp.instance.liveState.value.running && !AatoMcpService.state.value.running
-                    if (isBank && idle && AatoApp.instance.prefs.autoPauseForBankingApps) {
-                        AatoControlManager.pauseForBanking(this, reasonAppLabel = label)
-                    }
+                    handleForegroundPackageChanged(pkg, event.className?.toString().orEmpty())
                 } else if (pkg == packageName && page.sharath.aato.ui.MainActivity.isForeground) {
                     lastForegroundPackage = pkg
                     lastForegroundClass = event.className?.toString().orEmpty()

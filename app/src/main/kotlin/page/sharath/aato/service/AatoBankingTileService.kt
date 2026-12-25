@@ -47,10 +47,19 @@ class AatoBankingTileService : TileService() {
         }
 
         AatoApp.instance.prefs.bankingPausedByUser = false
+        AatoApp.instance.prefs.bankingPausedReasonApp = ""
         AatoControlManager.cancelPausedNotification(this)
         AatoControlManager.ensureAccessibilityComponentEnabled(this)
         AatoControlManager.resumeNotificationListener(this)
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val key = "$packageName/${AatoAccessibilityService::class.java.name}"
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(":settings:fragment_args_key", key)
+            putExtra(
+                ":settings:show_fragment_args",
+                android.os.Bundle().apply { putString(":settings:fragment_args_key", key) },
+            )
+        }
         val pi = PendingIntent.getActivity(this, 4195, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         startActivityAndCollapse(pi)
     }

@@ -61,6 +61,7 @@ import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.service.BankingDiagnostics
+import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
@@ -95,6 +96,9 @@ fun BankingSafetySheet(
     val liveState by app.liveState.collectAsState()
 
     var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
+    var shizukuStatus by remember { mutableStateOf(ShizukuGrantHelper.status(ctx)) }
+    var shizukuBusy by remember { mutableStateOf(false) }
+    var shizukuFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var diagRefreshTick by remember { mutableIntStateOf(0) }
     var copiedCmd by remember { mutableStateOf(false) }
     var appQuery by remember { mutableStateOf("") }
@@ -120,6 +124,7 @@ fun BankingSafetySheet(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                shizukuStatus = ShizukuGrantHelper.status(ctx)
                 diagRefreshTick++
             }
         }
@@ -484,10 +489,74 @@ fun BankingSafetySheet(
                 } else {
                     AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
                     Text(
-                        text = "One-time setup (ADB or Shizuku): grant WRITE_SECURE_SETTINGS so Aato automatically turns Screen Control off & hides it while idle. Persists across reboots — turn Developer Options & USB Debugging back off afterward.",
+                        text = "One-time setup (Shizuku or ADB): grant WRITE_SECURE_SETTINGS so Aato automatically turns Screen Control off & hidden while idle, and on only when you send a task. Persists across reboots — turn Shizuku & USB Debugging back off afterward.",
                         style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                         color = AatoColors.SubInk,
                     )
+
+                    // 1-tap Shizuku button (no PC required!)
+                    val shizukuBtnLabel = when {
+                        shizukuBusy -> "Granting via Shizuku…"
+                        shizukuStatus == ShizukuGrantHelper.Status.READY -> "Grant in 1 tap via Shizuku"
+                        shizukuStatus == ShizukuGrantHelper.Status.INSTALLED_NOT_RUNNING -> "Shizuku installed · Start Shizuku first"
+                        else -> "Grant via Shizuku (no PC needed)"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .testTag("aato_btn_shizuku_grant")
+                            .boneSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                background = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.Primary else AatoColors.SurfaceRaised,
+                                border = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.Primary else AatoColors.SurfaceBorder,
+                            )
+                            .aatoPress(enabled = !shizukuBusy, pressedScale = 0.97f, haptic = true) {
+                                shizukuStatus = ShizukuGrantHelper.status(ctx)
+                                if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
+                                    shizukuBusy = true
+                                    shizukuFeedback = null
+                                    ShizukuGrantHelper.requestAndGrantWriteSecureSettings(ctx) { ok, msg ->
+                                        shizukuBusy = false
+                                        shizukuFeedback = ok to msg
+                                        hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                                        if (ok && hasSecureSettings) {
+                                            AatoHaptics.confirm(view)
+                                            app.prefs.onDemandControlEnabled = true
+                                            AatoControlManager.releaseAfterRunIfIdle(ctx)
+                                        } else {
+                                            AatoHaptics.reject(view)
+                                        }
+                                        diagRefreshTick++
+                                    }
+                                } else {
+                                    val launchShizuku = ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                                    if (launchShizuku != null) {
+                                        ctx.startActivity(launchShizuku)
+                                    } else {
+                                        shizukuFeedback = false to "Install Shizuku (or run the 1-line ADB command below once)."
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = shizukuBtnLabel,
+                            style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.OnPrimary else AatoColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    shizukuFeedback?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                            color = if (ok) AatoColors.Emerald else AatoColors.Amber,
+                        )
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -128,6 +128,7 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AgentSession
 import page.sharath.aato.data.StreamStore
 import page.sharath.aato.service.AatoAccessibilityService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoVoiceController
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
@@ -207,6 +208,7 @@ fun StreamScreen(
     val activeChatId by app.chats.activeChatId.collectAsState()
     val entries by app.chats.activeEntries.collectAsState()
     val live by app.liveState.collectAsState()
+    val pendingPrompt by app.pendingPrompt.collectAsState()
     val a11yReady by AatoAccessibilityService.connected.collectAsState()
 
     val activeChat = remember(chats, activeChatId) { chats.firstOrNull { it.id == activeChatId } }
@@ -231,6 +233,12 @@ fun StreamScreen(
     val prefsVersion by app.prefs.version.collectAsState()
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey().isNotBlank() }
     val modelShort = remember(prefsVersion) { app.prefs.getModel().substringAfterLast('/') }
+    val onDemandReady = remember(prefsVersion) {
+        app.prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(ctx)
+    }
+    val bankingPaused = remember(prefsVersion) { app.prefs.bankingPausedByUser }
+    val pausedReasonApp = remember(prefsVersion) { app.prefs.bankingPausedReasonApp }
+    val controlReady = a11yReady || onDemandReady
 
     var input by remember { mutableStateOf("") }
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
@@ -423,7 +431,7 @@ fun StreamScreen(
 
     val needsYou = !runningThisChat && entries.any { it.kind == StreamStore.Kind.ASK && !it.resolved }
     val headerTitle = activeChat?.title?.takeIf { it != "New chat" } ?: "Aato"
-    val showLiveStatusSubtitle = runningThisChat || needsYou || !hasKey || !a11yReady
+    val showLiveStatusSubtitle = runningThisChat || needsYou || !hasKey || !controlReady
     val statusLine = when {
         runningThisChat -> {
             val stepTag = if (live.step > 0) " · #${live.step}" else ""
@@ -431,7 +439,9 @@ fun StreamScreen(
         }
         needsYou -> "Waiting for you"
         !hasKey -> "Add an API key"
-        !a11yReady -> "Enable screen control"
+        !controlReady && bankingPaused ->
+            if (pausedReasonApp.isNotBlank()) "Paused for $pausedReasonApp" else "Control paused"
+        !controlReady -> "Enable screen control"
         else -> modelShort
     }
 
@@ -511,7 +521,7 @@ fun StreamScreen(
                         AatoOrb(
                             running = runningThisChat,
                             needsYou = needsYou || otherNeedsYou,
-                            ready = a11yReady && hasKey,
+                            ready = controlReady && hasKey,
                             size = 28.dp,
                         )
                     }
@@ -540,7 +550,7 @@ fun StreamScreen(
                                 color = when {
                                     runningThisChat -> AatoColors.Emerald
                                     needsYou -> AatoColors.Amber
-                                    !hasKey || !a11yReady -> AatoColors.Amber
+                                    !hasKey || !controlReady -> AatoColors.Amber
                                     else -> AatoColors.SubInk
                                 },
                                 fontSize = 12.sp,
@@ -591,10 +601,54 @@ fun StreamScreen(
                 }
             }
 
+            // Subtle 1-tap Resume pill when Screen Control was paused for banking
+            AnimatedVisibility(
+                visible = !controlReady && bankingPaused && pendingPrompt == null,
+                enter = expandVertically() + fadeIn(tween(AatoMotion.FAST_MS)),
+                exit = shrinkVertically() + fadeOut(tween(AatoMotion.FAST_MS)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .boneSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            background = AatoColors.Surface,
+                            border = AatoColors.SurfaceBorder,
+                        )
+                        .aatoPress(pressedScale = 0.98f, haptic = true) {
+                            AatoControlManager.resumeControl(ctx)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("aato_paused_resume_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    ShieldIcon(color = AatoColors.Emerald, size = 15.dp)
+                    Text(
+                        text = if (pausedReasonApp.isNotBlank()) {
+                            "Control paused for $pausedReasonApp"
+                        } else {
+                            "Screen Control paused for banking"
+                        },
+                        style = AatoTypography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = AatoColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Resume",
+                        style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = AatoColors.Primary,
+                    )
+                }
+            }
+
             // Stream Body
             if (blocks.isEmpty() && !runningThisChat) {
                 EmptyCompanionState(
-                    a11yReady = a11yReady,
+                    a11yReady = controlReady,
                     hasKey = hasKey,
                     alertCount = alertCount,
                     skillCount = skillSlugs.size,
@@ -604,7 +658,7 @@ fun StreamScreen(
                     onOpenAlerts = { onOpenMemory("alerts") },
                     onOpenBrain = { onOpenMemory("brain") },
                     onOpenRoutines = { onOpenMemory("routines") },
-                    onOpenA11y = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    onOpenA11y = { AatoControlManager.openAccessibilitySettingsForAato(ctx) },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -785,6 +839,82 @@ fun StreamScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = dockBottomExtraDp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Queued Prompt Auto-Run card when user sent a request while Control was paused
+            val queued = pendingPrompt
+            AnimatedVisibility(
+                visible = queued != null && !controlReady,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(AatoMotion.FAST_MS)),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(AatoMotion.FAST_MS)),
+            ) {
+                if (queued != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .boneSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                background = AatoColors.SurfaceRaised,
+                                border = AatoColors.EmeraldStroke,
+                            )
+                            .padding(horizontal = 13.dp, vertical = 11.dp)
+                            .testTag("aato_queued_prompt_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = if (pausedReasonApp.isNotBlank()) {
+                                    "Paused for $pausedReasonApp · Ready to run"
+                                } else {
+                                    "Screen Control paused · Ready to run"
+                                },
+                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = AatoColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Re-enable Control and Aato will run \"${queued.prompt.take(44)}\" automatically.",
+                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = AatoColors.SubInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .boneSurface(
+                                    shape = CircleShape,
+                                    background = AatoColors.Primary,
+                                    border = Color.Transparent,
+                                )
+                                .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                    AatoControlManager.resumeControl(ctx)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("aato_btn_resume_and_run"),
+                        ) {
+                            Text(
+                                text = "Resume",
+                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = AatoColors.OnPrimary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .aatoPress(pressedScale = 0.88f) { app.clearPendingPrompt() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CloseIcon(color = AatoColors.Muted, size = 13.dp)
+                        }
+                    }
+                }
+            }
+
             // Subtle voice status / error toast pill
             AnimatedVisibility(
                 visible = voiceError != null,

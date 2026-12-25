@@ -72,7 +72,7 @@ object BankingDiagnostics {
         )
 
         // 2. Aato Notification Listener (OTP / notification access check)
-        val aatoNotifActive = AatoNotificationListener.connected.value || AatoControlManager.isNotifListenerEnabledInSettings(ctx)
+        val aatoNotifActive = AatoNotificationListener.connected.value || AatoControlManager.isNotificationAccessGranted(ctx)
         val aatoNotifCompEnabled = AatoControlManager.isNotificationComponentEnabled(ctx)
         items.add(
             when {

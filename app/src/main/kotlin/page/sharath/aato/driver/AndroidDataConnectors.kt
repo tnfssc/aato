@@ -141,7 +141,11 @@ class AndroidDataConnectors(private val context: Context) {
             textQuery = flags["query"] ?: flags["pos"],
             limit = limit,
         )
-        if (records.isEmpty() && !page.sharath.aato.service.AatoNotificationListener.connected.value) {
+        val notifGranted = page.sharath.aato.service.AatoControlManager.isNotificationAccessGranted(context)
+        if (notifGranted && !page.sharath.aato.service.AatoNotificationListener.connected.value) {
+            page.sharath.aato.service.AatoControlManager.syncNotificationListenerBinding(context)
+        }
+        if (records.isEmpty() && !page.sharath.aato.service.AatoNotificationListener.connected.value && !notifGranted) {
             return SurfaceDriver.DataQueryResult("[]\n(Note: Notification Listener is not enabled yet — enable Notifs in Aato Settings to capture incoming alerts.)\n")
         }
         return SurfaceDriver.DataQueryResult(app.ledger.formatJson(records) + "\n")

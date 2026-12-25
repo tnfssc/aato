@@ -193,6 +193,9 @@ fun SettingsSheet(
     val autoPauseBanking = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
     val bankingPausedByUser = remember(prefsVersion) { app.prefs.bankingPausedByUser }
     var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
+    var notifAccessGranted by remember {
+        mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
+    }
 
     var updateState by remember { mutableStateOf<AatoUpdater.UiState>(AatoUpdater.UiState.Idle) }
 
@@ -223,6 +226,7 @@ fun SettingsSheet(
                 smsGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) ==
                     PackageManager.PERMISSION_GRANTED
                 hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
                 val pending = updateState
                 if (pending is AatoUpdater.UiState.PermissionNeeded && AatoUpdater.canInstallPackages(ctx)) {
                     updateState = AatoUpdater.UiState.ReadyToInstall(pending.release, pending.apkFile)
@@ -308,22 +312,35 @@ fun SettingsSheet(
                     status = controlStatus,
                     active = a11yConnected || onDemandReady,
                     onClick = {
-                        AatoControlManager.ensureAccessibilityComponentEnabled(ctx)
-                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
                     },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("aato_connector_control"),
                     icon = { tint -> TouchControlIcon(color = tint, size = 18.dp) },
                 )
-                val notifsActive = notifConnected && notifsPrefEnabled
+                val notifGrantedOrBound = notifConnected || notifAccessGranted
+                val notifsActive = notifGrantedOrBound && notifsPrefEnabled
                 ConnectorTile(
                     title = "Notifications",
-                    status = if (notifsActive) "$loggedAlertCount logged" else "Off",
+                    status = when {
+                        notifsActive && loggedAlertCount > 0 -> "$loggedAlertCount logged"
+                        notifsActive -> "Active"
+                        notifGrantedOrBound -> "Muted"
+                        else -> "Off"
+                    },
                     active = notifsActive,
                     onClick = {
-                        AatoControlManager.ensureNotificationComponentEnabled(ctx)
-                        ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        if (notifGrantedOrBound) {
+                            val next = !notifsPrefEnabled
+                            app.prefs.notificationsEnabled = next
+                            if (next) {
+                                notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
+                            }
+                        } else {
+                            app.prefs.notificationsEnabled = true
+                            AatoControlManager.openNotificationListenerSettingsForAato(ctx)
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)

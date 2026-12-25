@@ -89,6 +89,9 @@ def write_prefs(
 
 
 def ensure_components_enabled(serial):
+    pm_dump = adb(serial, "shell", "dumpsys", "package", AATO_PKG, check=False)
+    if "disabledComponents:" not in pm_dump:
+        return
     # Open MainActivity briefly (with bankingPausedByUser=false & onDemand=false) so Aato
     # cleanly re-enables its own PackageManager components just like a real user opening the app!
     adb(
@@ -100,9 +103,14 @@ def ensure_components_enabled(serial):
         f"{AATO_PKG}/page.sharath.aato.ui.MainActivity",
         check=False,
     )
-    time.sleep(1.0)
+    for _ in range(15):
+        time.sleep(0.25)
+        pm_dump = adb(serial, "shell", "dumpsys", "package", AATO_PKG, check=False)
+        if "disabledComponents:" not in pm_dump:
+            break
+    time.sleep(0.8)
     adb(serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=False)
-    time.sleep(0.5)
+    time.sleep(0.6)
 
 
 def set_a11y_enabled(serial, enabled: bool):
@@ -281,7 +289,7 @@ def main():
     time.sleep(1.0)
     orb_on_home = has_aato_overlay_window(serial)
     launch_harness(serial, "bank_overlay_guard")
-    time.sleep(1.2)
+    time.sleep(1.8)
     orb_on_bank = has_aato_overlay_window(serial)
     adb(serial, "shell", "input", "tap", "960", "900")
     time.sleep(0.6)
@@ -309,7 +317,7 @@ def main():
     adb(serial, "shell", "input", "keyevent", "KEYCODE_HOME")
     time.sleep(0.8)
     launch_harness(serial, "bank_full_rasp_suite")
-    time.sleep(1.6)
+    time.sleep(2.4)
     # Re-open bank now that auto-pause disabled A11y + hid both Accessibility & Notification components
     launch_harness(serial, "bank_full_rasp_suite")
     time.sleep(1.2)
@@ -387,9 +395,9 @@ def main():
     adb(serial, "shell", "am", "force-stop", AATO_PKG)
     write_prefs(serial, on_demand=False, hide_overlay=True, auto_pause=False, deep_shield=True)
     set_a11y_enabled(serial, True)
-    time.sleep(1.6)
+    time.sleep(2.4)
     adb(serial, "shell", "input", "keyevent", "KEYCODE_HOME")
-    time.sleep(1.2)
+    time.sleep(1.8)
     orb_before_lock = has_aato_overlay_window(serial)
 
     # Enable real Android keyguard lockscreen on emulator, lock, and wake onto lockscreen!
@@ -437,6 +445,101 @@ def main():
         "B7_lockscreen_hard_gate",
         ok7,
         f"orb_before={orb_before_lock} orb_locked={orb_on_lockscreen} blocked_snap={lock_blocked_snap} orb_after_unlock={orb_after_unlock} last_tool={MOCK_STATE.last_tool[:120]!r}",
+    )
+
+    # ------------------------------------------------------------------
+    # B8: Notification Access Detection & Auto-Rebind (even after force-stop!)
+    # ------------------------------------------------------------------
+    set_a11y_enabled(serial, False)
+    adb(serial, "shell", "am", "force-stop", AATO_PKG)
+    write_prefs(serial, on_demand=False, hide_overlay=True, auto_pause=False, deep_shield=True, pause_notifs=False)
+    ensure_components_enabled(serial)
+    adb(serial, "shell", "cmd", "notification", "allow_listener", AATO_NOTIF_SERVICE, check=False)
+    time.sleep(0.6)
+    adb(serial, "shell", "am", "force-stop", AATO_PKG)
+    time.sleep(0.6)
+    # Launch Settings sheet directly and verify Notifications tile shows Active (NOT Off!)
+    adb(
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-n",
+        f"{AATO_PKG}/page.sharath.aato.ui.MainActivity",
+        "--es",
+        "open_sheet",
+        "settings",
+    )
+    time.sleep(2.5)
+    ui_xml = ""
+    for _ in range(5):
+        adb(serial, "shell", "rm", "-f", "/data/local/tmp/aato_settings_ui.xml", check=False)
+        adb(serial, "shell", "uiautomator", "dump", "/data/local/tmp/aato_settings_ui.xml", check=False)
+        ui_xml = adb(serial, "shell", "cat", "/data/local/tmp/aato_settings_ui.xml", check=False)
+        if "aato_connector_notifs" in ui_xml:
+            break
+        time.sleep(1.0)
+    # Find the aato_connector_notifs node and verify its status text is Active / logged (not Off!)
+    notif_tile_ok = False
+    m_tile = re.search(r'resource-id="aato_connector_notifs".*?</node>', ui_xml, re.S)
+    tile_snippet = m_tile.group(0) if m_tile else ""
+    if ("Active" in tile_snippet or "logged" in tile_snippet) and 'text="Off"' not in tile_snippet:
+        notif_tile_ok = True
+    # Clean up listener permission
+    adb(serial, "shell", "cmd", "notification", "disallow_listener", AATO_NOTIF_SERVICE, check=False)
+    record_result(
+        "B8_notification_access_detected_and_rebound",
+        notif_tile_ok,
+        f"matched={bool(m_tile)} has_active={'Active' in tile_snippet or 'logged' in tile_snippet}",
+    )
+
+    # ------------------------------------------------------------------
+    # B9: Paused Resume Pill in StreamScreen shows exact banking app reason
+    # ------------------------------------------------------------------
+    adb(serial, "shell", "am", "force-stop", AATO_PKG)
+    set_a11y_enabled(serial, False)
+    prefs_paused = f"""<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="provider">opencode-go</string>
+    <string name="key_opencode_go">harness_mock_key</string>
+    <string name="model_opencode_go">deepseek-v4.1-flash-fast</string>
+    <string name="custom_base_url">http://127.0.0.1:{MOCK_PORT}</string>
+    <boolean name="onboarding_completed" value="true" />
+    <boolean name="banking_on_demand_control" value="false" />
+    <boolean name="banking_on_demand_explicit" value="true" />
+    <boolean name="banking_paused_by_user" value="true" />
+    <string name="banking_paused_reason_app">ENBD X</string>
+</map>
+"""
+    adb(
+        serial,
+        "shell",
+        f"run-as {AATO_PKG} sh -c 'mkdir -p shared_prefs && cat > shared_prefs/aato_prefs_v1.xml'",
+        input_bytes=prefs_paused.encode(),
+    )
+    time.sleep(0.5)
+    adb(
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-n",
+        f"{AATO_PKG}/page.sharath.aato.ui.MainActivity",
+    )
+    time.sleep(2.5)
+    stream_xml = ""
+    for _ in range(4):
+        adb(serial, "shell", "rm", "-f", "/data/local/tmp/aato_stream_ui.xml", check=False)
+        adb(serial, "shell", "uiautomator", "dump", "/data/local/tmp/aato_stream_ui.xml", check=False)
+        stream_xml = adb(serial, "shell", "cat", "/data/local/tmp/aato_stream_ui.xml", check=False)
+        if "aato_paused_resume_pill" in stream_xml:
+            break
+        time.sleep(1.0)
+    ok9 = ("aato_paused_resume_pill" in stream_xml) and ("ENBD X" in stream_xml)
+    record_result(
+        "B9_paused_resume_pill_shows_reason_in_stream",
+        ok9,
+        f"has_pill={'aato_paused_resume_pill' in stream_xml} has_reason={'ENBD X' in stream_xml}",
     )
 
     srv.shutdown()

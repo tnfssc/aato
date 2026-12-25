@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity() {
             AatoControlManager.ensureAccessibilityComponentEnabled(this)
             AatoControlManager.ensureNotificationComponentEnabled(this)
         }
+        AatoControlManager.syncNotificationListenerBinding(this)
         AatoAccessibilityService.instance?.overlay?.setInOwnApp(true)
         AatoAgentService.cancelChatNotification(this, AatoApp.instance.chats.activeChatId.value)
     }

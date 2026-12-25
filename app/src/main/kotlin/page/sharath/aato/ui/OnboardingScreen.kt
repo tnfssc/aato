@@ -84,6 +84,7 @@ import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoAccessibilityService
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoShapes
@@ -128,7 +129,11 @@ fun OnboardingScreen(
 
     val prefsVersion by app.prefs.version.collectAsState()
     val a11yReady by AatoAccessibilityService.connected.collectAsState()
-    val notifListenerReady by AatoNotificationListener.connected.collectAsState()
+    val notifListenerConnected by AatoNotificationListener.connected.collectAsState()
+    var notifAccessGranted by remember {
+        mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
+    }
+    val notifListenerReady = notifListenerConnected || notifAccessGranted
 
     val selectedProvider = remember(prefsVersion) { app.prefs.provider }
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey(selectedProvider).isNotBlank() }
@@ -139,7 +144,10 @@ fun OnboardingScreen(
     var permRefreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permRefreshTick++
+                notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -317,7 +325,7 @@ fun OnboardingScreen(
                     smsGranted = smsGranted,
                     smsEnabled = app.prefs.smsEnabled,
                     onOpenAccessibility = {
-                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
                     },
                     onOpenAppInfo = {
                         ctx.startActivity(
@@ -331,7 +339,7 @@ fun OnboardingScreen(
                         if (!notifListenerReady) {
                             app.prefs.notificationsEnabled = true
                             onRequestNotifPermission()
-                            ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            AatoControlManager.openNotificationListenerSettingsForAato(ctx)
                         } else {
                             app.prefs.notificationsEnabled = !app.prefs.notificationsEnabled
                         }

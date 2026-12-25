@@ -12,6 +12,7 @@ import page.sharath.aato.core.RoutineStore
 import page.sharath.aato.data.AatoPrefs
 import page.sharath.aato.data.ChatStore
 import page.sharath.aato.data.NotificationLedger
+import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.RoutineScheduler
 import java.io.File
 
@@ -49,11 +50,39 @@ class AatoApp : Application() {
         val latestArtifactPath: String? = null,
     )
 
+    data class PendingPrompt(
+        val chatId: String,
+        val prompt: String,
+        val imageBase64: String? = null,
+        val imageMime: String = "image/jpeg",
+        val approveNextAction: Boolean = false,
+        val queuedAtMs: Long = System.currentTimeMillis(),
+    )
+
     private val _liveState = MutableStateFlow(LiveRunState())
     val liveState: StateFlow<LiveRunState> = _liveState.asStateFlow()
 
+    private val _pendingPrompt = MutableStateFlow<PendingPrompt?>(null)
+    val pendingPrompt: StateFlow<PendingPrompt?> = _pendingPrompt.asStateFlow()
+
     fun updateLiveState(transform: (LiveRunState) -> LiveRunState) {
         _liveState.value = transform(_liveState.value)
+    }
+
+    fun queuePendingPrompt(pending: PendingPrompt) {
+        _pendingPrompt.value = pending
+    }
+
+    fun clearPendingPrompt() {
+        _pendingPrompt.value = null
+    }
+
+    /** Atomically pops the queued prompt if it was queued within the last 5 minutes. */
+    fun consumePendingPrompt(maxAgeMs: Long = 5 * 60_000L): PendingPrompt? {
+        val current = _pendingPrompt.value ?: return null
+        _pendingPrompt.value = null
+        val age = System.currentTimeMillis() - current.queuedAtMs
+        return if (age in 0L..maxAgeMs) current else null
     }
 
     override fun onCreate() {
@@ -68,6 +97,7 @@ class AatoApp : Application() {
         chats = ChatStore(filesDir)
         providerClient = ProviderClient()
         runCatching { RoutineScheduler.sync(this) }
+        runCatching { AatoControlManager.syncNotificationListenerBinding(this) }
     }
 
     companion object {

@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.4.1"
-val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_401_999
+val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.5.0"
+val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_500_999
 
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
@@ -101,4 +101,8 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze:1.7.2")
     implementation("dev.chrisbanes.haze:haze-materials:1.7.2")
     implementation("io.github.kyant0:capsule:2.1.3")
+
+    // Optional on-device Shizuku integration for 1-tap WRITE_SECURE_SETTINGS grant (no PC needed)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }
