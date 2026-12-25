@@ -66,6 +66,8 @@ class AatoVoiceController(
     private var lastInterimDispatchMs = 0L
 
     private val sessionGen = AtomicInteger(0)
+    private val flushAllowedGen = AtomicInteger(-1)
+    private val pendingBatchCount = AtomicInteger(0)
     private val recordingActive = AtomicBoolean(false)
     @Volatile
     private var destroyed = false
@@ -75,6 +77,8 @@ class AatoVoiceController(
     // AudioRecord + hardware DSP effects
     @Volatile
     private var recordThread: Thread? = null
+    @Volatile
+    private var activeRecorder: AudioRecord? = null
     @Volatile
     private var activeVad: NeuralSileroVad? = null
     @Volatile
@@ -219,8 +223,8 @@ class AatoVoiceController(
         }
     }
 
-    fun stop() {
-        stopInternal(flushUtterance = mode == Mode.SINGLE_UTTERANCE)
+    fun stop(flushUtterance: Boolean = (mode == Mode.SINGLE_UTTERANCE)) {
+        stopInternal(flushUtterance = flushUtterance)
     }
 
     fun destroy() {
@@ -237,9 +241,17 @@ class AatoVoiceController(
     }
 
     private fun stopInternal(flushUtterance: Boolean) {
-        val prevGen = sessionGen.incrementAndGet()
+        val oldGen = sessionGen.get()
+        val nextGen = sessionGen.incrementAndGet()
+        flushAllowedGen.set(if (flushUtterance) oldGen else -1)
         recordingActive.set(false)
         runOnMain { onRms(0f) }
+
+        val rec = activeRecorder
+        activeRecorder = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+        }
 
         val pendingStream = activeStream
         activeStream = null
@@ -261,7 +273,7 @@ class AatoVoiceController(
             for (seg in tailSegs) {
                 if (seg.isNotEmpty()) {
                     emitStatus("Transcribing…")
-                    dispatchBatchTranscription(prevGen, engineSnapshot, seg, allowAfterStop = true)
+                    dispatchBatchTranscription(nextGen, engineSnapshot, seg, allowAfterStop = true)
                 }
             }
         } else {
@@ -381,14 +393,17 @@ class AatoVoiceController(
         val localModelSpec = LocalAsrModelManager.specFor(localModelId)
         val localNeedsLoad = engine == AsrClient.ENGINE_LOCAL_SHERPA && !app.localAsrEngine.isModelLoaded(localModelId)
 
+        val isLive = mode == Mode.CONTINUOUS_LIVE
         val vad = NeuralSileroVad(
             context = appContext,
             silenceDurationMs = prefs.asrSilenceMs,
-            minSpeechDurationMs = 180,
+            minSpeechDurationMs = if (isLive) 250 else 180,
             maxSpeechDurationSec = 22f,
-            threshold = 0.45f,
+            threshold = if (isLive) 0.58f else 0.45f,
+            minSegmentRms = if (isLive) 0.012f else 0.005f,
         )
         activeVad = vad
+        flushAllowedGen.set(-1)
         lastInterimDispatchMs = 0L
         interimInFlight.set(false)
         setListeningState(true)
@@ -416,9 +431,10 @@ class AatoVoiceController(
             emitStatus(readyLabel)
         }
 
+        // Skip speculative interim decode on large Parakeet transducer models to prevent CPU/lock contention and queued backlogs
         val supportsFastInterim = engine == AsrClient.ENGINE_GROQ ||
             engine == AsrClient.ENGINE_CUSTOM ||
-            engine == AsrClient.ENGINE_LOCAL_SHERPA
+            (engine == AsrClient.ENGINE_LOCAL_SHERPA && localModelSpec.arch == LocalAsrModelManager.ModelArch.MOONSHINE)
 
         return startAudioCaptureLoop(gen, frameSize = NeuralSileroVad.WINDOW_SAMPLES) { samples, readCount, _ ->
             val res = vad.process(samples, readCount)
@@ -509,10 +525,19 @@ class AatoVoiceController(
         val prefs = app.prefs
         val localModelId = prefs.asrLocalModelId
         val cfg = prefs.toAsrConfig(engine)
+        val enqueuedAtMs = System.currentTimeMillis()
+        pendingBatchCount.incrementAndGet()
 
         transcribeExecutor.execute {
+            val remainingAfterPop = pendingBatchCount.decrementAndGet()
             if (destroyed) return@execute
-            if (!allowAfterStop && sessionGen.get() != gen) return@execute
+            val allowedByFlush = flushAllowedGen.get() == gen
+            if (!allowAfterStop && !allowedByFlush && sessionGen.get() != gen) return@execute
+            // Drop stale queued segments if Parakeet/CPU fell behind so stopping speech never replays a backlog
+            if (!allowAfterStop && !allowedByFlush && (remainingAfterPop > 1 || System.currentTimeMillis() - enqueuedAtMs > 4_500L)) {
+                Log.i("AatoVoice", "Dropping stale queued audio segment (remaining=$remainingAfterPop)")
+                return@execute
+            }
 
             val result = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
                 app.localAsrEngine.transcribeFloatSamples(
@@ -526,7 +551,8 @@ class AatoVoiceController(
             }
 
             if (destroyed) return@execute
-            if (!allowAfterStop && sessionGen.get() != gen) return@execute
+            val stillAllowedByFlush = flushAllowedGen.get() == gen
+            if (!allowAfterStop && !stillAllowedByFlush && sessionGen.get() != gen) return@execute
 
             result.fold(
                 onSuccess = { text ->
@@ -581,22 +607,25 @@ class AatoVoiceController(
             return false
         }
         val bufferBytes = maxOf(minBuf * 2, sampleRate * 2 / 4) // >= 250ms ring buffer
-        val recorder = runCatching {
+        fun openRecorder(source: Int): AudioRecord? = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                source,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferBytes,
             )
-        }.getOrNull()
+        }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
 
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder?.release() }
+        val recorder = openRecorder(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            ?: openRecorder(MediaRecorder.AudioSource.MIC)
+
+        if (recorder == null) {
             setListeningState(false)
             emitError("Failed to open microphone")
             return false
         }
+        activeRecorder = recorder
 
         // Attach hardware echo cancellation & noise suppression when supported by device DSP
         val aec = runCatching {
@@ -644,6 +673,7 @@ class AatoVoiceController(
                         emitError(t.message ?: "Audio capture error")
                     }
                 } finally {
+                    if (activeRecorder === recorder) activeRecorder = null
                     runCatching { recorder.stop() }
                     runCatching { aec?.release() }
                     runCatching { ns?.release() }

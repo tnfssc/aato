@@ -159,6 +159,8 @@ class AatoOverlayController(
     @Volatile
     private var liveVoiceActive = false
     @Volatile
+    private var allowMutedTailFinal = false
+    @Volatile
     private var liveVoiceHandoffUntilMs = 0L
     private var skydiveInlineTypeOpen = false
     private var skydiveBarPinned = false
@@ -585,11 +587,11 @@ class AatoOverlayController(
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 if (liveVoiceActive || skydiveBarPinned) {
-                    // Keep the exact same Skydive Bar anchored & listening — never auto-sleep!
+                    // Keep the exact same Skydive Bar anchored — respect muted state!
                     liveVoiceStatus = cleanTitle.takeIf { it.isNotBlank() && !it.equals("Done", ignoreCase = true) }
                         ?.take(44)
                         ?: cleanBody.lineSequence().firstOrNull()?.take(44)
-                        ?: "Done · listening"
+                        ?: if (liveVoiceActive) "Done · listening" else "Done · mic muted"
                     if (dockView == null) attachDock() else refreshSkydiveBarState()
                     if (showCard && !inProtectedApp) {
                         showAnswerCard(chatId, cleanTitle, cleanBody)
@@ -620,7 +622,7 @@ class AatoOverlayController(
             dismissAskOverlay(immediate = false)
             if (inOwnApp != true && !isSuspended && !onLockscreen) {
                 if (liveVoiceActive || skydiveBarPinned) {
-                    liveVoiceStatus = "Stopped · listening"
+                    liveVoiceStatus = if (liveVoiceActive) "Stopped · listening" else "Stopped · mic muted"
                     if (dockView == null) attachDock() else refreshSkydiveBarState()
                 } else {
                     detachDock(immediate = false)
@@ -1541,9 +1543,15 @@ class AatoOverlayController(
                 Triple(liveSub, t.emerald, false)
             }
             isActiveSession -> Triple(
-                lastCliCommand.ifBlank { "Tap to expand · bars to steer" },
+                if (lastCliCommand.isNotBlank()) {
+                    if (skydiveBarPinned) "$lastCliCommand · muted" else lastCliCommand
+                } else if (skydiveBarPinned) {
+                    "Mic muted · tap bars to unmute"
+                } else {
+                    "Tap to expand · bars to steer"
+                },
                 t.subInk,
-                lastCliCommand.isNotBlank(),
+                lastCliCommand.isNotBlank() && !skydiveBarPinned,
             )
             liveVoiceActive -> {
                 val liveSub = liveVoiceStatus.takeIf {
@@ -2625,9 +2633,10 @@ class AatoOverlayController(
 
     private fun stopLiveVoiceModeInternal(immediate: Boolean) {
         liveVoiceActive = false
+        allowMutedTailFinal = false
         liveVoicePartial = ""
         liveVoiceStatus = "Mic muted"
-        liveVoiceController?.stop()
+        liveVoiceController?.stop(flushUtterance = false)
         if (!isActiveSession && !skydiveBarPinned && !skydiveInlineTypeOpen) {
             detachDock(immediate = immediate)
         } else {
@@ -2637,6 +2646,7 @@ class AatoOverlayController(
 
     private fun destroyLiveVoiceController() {
         liveVoiceActive = false
+        allowMutedTailFinal = false
         liveVoiceController?.destroy()
         liveVoiceController = null
     }
@@ -2655,7 +2665,10 @@ class AatoOverlayController(
             },
             onFinal = { utterance ->
                 ui.post {
-                    if (!liveVoiceActive) return@post
+                    if (!liveVoiceActive) {
+                        if (!allowMutedTailFinal) return@post
+                        allowMutedTailFinal = false
+                    }
                     liveVoicePartial = ""
                     handleLiveVoiceUtterance(utterance)
                 }
@@ -2726,6 +2739,7 @@ class AatoOverlayController(
         }
 
         liveVoiceActive = true
+        allowMutedTailFinal = false
         liveVoicePartial = ""
         liveVoiceStatus = "Starting…"
         val started = ensureLiveVoiceController().start()
@@ -2742,10 +2756,14 @@ class AatoOverlayController(
     private fun toggleSkydiveMicMute(triggerView: View? = null) {
         if (liveVoiceActive) {
             triggerView?.let { AatoHaptics.tick(it) }
+            // Keep the bar open and let the agent keep working undisturbed while the mic is muted!
+            // Flush & transcribe whatever the user just finished speaking right before tapping Mute.
+            skydiveBarPinned = true
             liveVoiceActive = false
+            allowMutedTailFinal = true
             liveVoicePartial = ""
-            liveVoiceStatus = "Mic muted"
-            liveVoiceController?.stop()
+            liveVoiceStatus = if (isActiveSession) "Mic muted · working" else "Mic muted"
+            liveVoiceController?.stop(flushUtterance = true)
             dockWaveformView?.setLevel(0f)
             refreshSkydiveBarState()
             return
@@ -2763,16 +2781,17 @@ class AatoOverlayController(
         val text = UtteranceFilter.clean(rawText)
         if (text.isEmpty()) return
 
-        if (UtteranceFilter.isQuickStopCommand(text)) {
-            onStopRequested()
-            liveVoiceStatus = "Stopped · listening"
-            refreshSkydiveBarState()
-            return
-        }
-
         val targetChat = activeAskChatId
             ?: activeRunChatId.takeIf { it.isNotBlank() }
             ?: AatoApp.instance.chats.activeChatId.value
+        val wasRunning = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
+
+        if (UtteranceFilter.isQuickStopCommand(text, agentRunning = wasRunning)) {
+            onStopRequested()
+            liveVoiceStatus = if (liveVoiceActive) "Stopped · listening" else "Stopped · mic muted"
+            refreshSkydiveBarState()
+            return
+        }
 
         if (activeAskPayload != null && activeAskChatId != null) {
             dismissAskOverlay(immediate = false)
@@ -2788,7 +2807,6 @@ class AatoOverlayController(
             return
         }
 
-        val wasRunning = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == targetChat }
         AatoAgentService.sendPrompt(
             context = service,
             prompt = text,

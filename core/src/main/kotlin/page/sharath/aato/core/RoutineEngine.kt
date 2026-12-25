@@ -39,7 +39,32 @@ class RoutineStore(private val file: File) {
     private val rules = mutableListOf<RoutineRule>()
 
     companion object {
+        const val ID_NIGHTLY_DREAM = "nightly-dream"
+
         fun defaultStarterRoutines(): List<RoutineRule> = listOf(
+            RoutineRule(
+                id = ID_NIGHTLY_DREAM,
+                name = "Nightly Dream & Memory Consolidation (2:00 AM)",
+                description = "Reflects on today's chats, tool calls, and /memory every night to distill durable memories, refine app skills, and improve repeated workflows.",
+                enabled = true,
+                triggerType = TriggerType.DAILY_SCHEDULE,
+                scheduleHour = 2,
+                scheduleMinute = 0,
+                promptTemplate = """
+It is time for your nightly dream & memory consolidation pass. Reflect quietly on everything you did over the past 24 hours and make yourself sharper for tomorrow. Do NOT open any apps or disturb the user.
+
+1. **Orient:** Inspect `/memory/` (`ls -la /memory`, `read /memory/values.md`, check `/memory/skills/` and `/memory/notes/`).
+2. **Review today's full history & tool calls:** Run `history recent --since 24h` and `history tools --since 24h`. For any multi-step, tricky, or repeated chat thread, inspect the full transcript with `history show <chatId>` or `history search <topic>`.
+3. **Consolidate durable memory:**
+   - Distill lasting user preferences, facts, contacts, habits, and corrections into `/memory/values.md` and focused `/memory/notes/<topic>.md` files.
+   - Deduplicate, merge, and prune stale or contradictory notes so `/memory/` stays crisp and accurate.
+4. **Create & upgrade skills (`/memory/skills/<app>.md`):**
+   - Wherever you see repeated workflows, retries, wrong taps, or multi-step processes that worked well, write or refine a concise playbook in `/memory/skills/<app>.md` (exact package name, fast UI shortcuts, gotchas to avoid) so future runs succeed faster in fewer steps.
+5. **Log reflection:** Append a concise dated entry to `/memory/notes/dream-log.md` summarizing what memories and skills you created or updated, then finish quietly with `done`.
+                """.trimIndent(),
+                cooldownMinutes = 1200,
+                quietMode = true,
+            ),
             RoutineRule(
                 id = "auto-expense-logger",
                 name = "Auto Expense Logger",
@@ -203,12 +228,36 @@ class RoutineStore(private val file: File) {
         .replace("{{title}}", title)
         .replace("{{text}}", text)
 
+    private fun seededMarkerFile(): File = File(file.parentFile, ".aato_seeded_routines")
+
+    private fun readSeededBuiltins(): MutableSet<String> {
+        val marker = seededMarkerFile()
+        if (!marker.isFile) return mutableSetOf()
+        return runCatching {
+            marker.readLines(StandardCharsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+        }.getOrElse { mutableSetOf() }
+    }
+
+    private fun writeSeededBuiltins(ids: Set<String>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            seededMarkerFile().writeText(ids.sorted().joinToString("\n") + "\n", StandardCharsets.UTF_8)
+        }
+    }
+
     private fun loadOrSeed() {
         synchronized(lock) {
+            val seeded = readSeededBuiltins()
             if (!file.exists()) {
+                val starters = defaultStarterRoutines()
                 rules.clear()
-                rules.addAll(defaultStarterRoutines())
+                rules.addAll(starters)
+                seeded.addAll(starters.map { it.id })
                 persistLocked()
+                writeSeededBuiltins(seeded)
                 return
             }
             val parsed = runCatching {
@@ -224,6 +273,22 @@ class RoutineStore(private val file: File) {
             }.getOrElse { emptyList() }
             rules.clear()
             rules.addAll(parsed)
+
+            // One-time upgrade migration: seed newly introduced default-enabled routines (e.g. Nightly Dream)
+            // without ever re-adding a routine the user later deleted or disabled.
+            var mutated = false
+            val existingIds = rules.map { it.id }.toSet()
+            for (starter in defaultStarterRoutines()) {
+                if (starter.enabled && starter.id !in existingIds && starter.id !in seeded) {
+                    rules.add(0, starter)
+                    seeded.add(starter.id)
+                    mutated = true
+                }
+            }
+            if (mutated) {
+                persistLocked()
+                writeSeededBuiltins(seeded)
+            }
         }
     }
 

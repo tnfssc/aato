@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import page.sharath.aato.AatoApp
+import page.sharath.aato.core.ChatHistoryCli
 import page.sharath.aato.core.PhoneCli
 import page.sharath.aato.core.SandboxExecutor
 import page.sharath.aato.core.SurfaceDriver
@@ -40,6 +42,7 @@ class AndroidShellSandbox(
     }
 
     private val memoryDir = File(context.filesDir, "memory").apply { mkdirs() }
+    private val chatsDir = File(context.filesDir, "chats").apply { mkdirs() }
     private val ipcToken = UUID.randomUUID().toString().replace("-", "")
     private val ipcPool = Executors.newCachedThreadPool()
     private val pendingShot = AtomicReference<SurfaceDriver.ScreenshotData?>(null)
@@ -77,6 +80,7 @@ class AndroidShellSandbox(
             environment()["HOME"] = memoryDir.absolutePath
             environment()["TMPDIR"] = context.cacheDir.absolutePath
             environment()["AATO_MEMORY"] = memoryDir.absolutePath
+            environment()["AATO_CHATS"] = chatsDir.absolutePath
             environment()["AATO_IPC_PORT"] = ipcPort.toString()
             environment()["AATO_IPC_TOKEN"] = ipcToken
             environment()["PATH"] = "/system/bin:/system/xbin"
@@ -163,6 +167,7 @@ class AndroidShellSandbox(
             val res = when (tool) {
                 "phone" -> PhoneCli.dispatchPhone(driver, args)
                 "data" -> PhoneCli.dispatchData(driver, args)
+                "history" -> dispatchHistory(args)
                 "json" -> PhoneCli.dispatchJson(args, stdin)
                 else -> SandboxExecutor.ExecResult("", "Unknown tool: $tool\n", 1)
             }
@@ -232,6 +237,7 @@ _aato_ipc() {
 }
 phone() { _aato_ipc phone "${d}@"; }
 data() { _aato_ipc data "${d}@"; }
+history() { _aato_ipc history "${d}@"; }
 json() { _aato_ipc json "${d}@"; }
 """.trimIndent()
     }
@@ -246,7 +252,7 @@ json() { _aato_ipc json "${d}@"; }
         if (parts.isEmpty()) return null
 
         val parsed = parts.map { tokenizeSimple(it) }
-        if (parsed.any { it.isEmpty() || (it[0] != "phone" && it[0] != "data") }) return null
+        if (parsed.any { it.isEmpty() || (it[0] != "phone" && it[0] != "data" && it[0] != "history") }) return null
 
         val outBuf = StringBuilder()
         val errBuf = StringBuilder()
@@ -257,6 +263,7 @@ json() { _aato_ipc json "${d}@"; }
             }
             val res = when (tokens[0]) {
                 "phone" -> PhoneCli.dispatchPhone(driver, tokens.drop(1))
+                "history" -> dispatchHistory(tokens.drop(1))
                 else -> PhoneCli.dispatchData(driver, tokens.drop(1))
             }
             if (res.stdout.isNotEmpty()) outBuf.append(res.stdout)
@@ -270,6 +277,15 @@ json() { _aato_ipc json "${d}@"; }
             }
         }
         return SandboxExecutor.ExecResult(outBuf.toString(), errBuf.toString(), 0, lastShot)
+    }
+
+    private fun dispatchHistory(args: List<String>): SandboxExecutor.ExecResult {
+        val currentId = runCatching {
+            val app = AatoApp.instance
+            app.chats.flushSync()
+            app.liveState.value.runningChatId ?: app.chats.activeChatId.value
+        }.getOrNull()
+        return ChatHistoryCli.dispatch(chatsDir, args, currentChatId = currentId)
     }
 
     private fun splitByLogicalAnd(cmd: String): List<String>? {

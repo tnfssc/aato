@@ -141,8 +141,12 @@ class LocalSherpaAsrEngine(
             )
         }
 
+        val featureDim = when (spec.arch) {
+            LocalAsrModelManager.ModelArch.NEMO_TRANSDUCER -> 128 // NVIDIA Parakeet TDT 0.6B v2 & v3 require 128 mel bins
+            LocalAsrModelManager.ModelArch.MOONSHINE -> 80
+        }
         val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 80),
+            featConfig = FeatureConfig(sampleRate = 16_000, featureDim = featureDim),
             modelConfig = modelConfig,
             decodingMethod = "greedy_search",
         )

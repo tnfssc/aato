@@ -329,6 +329,30 @@ object UtteranceFilter {
         "bye.",
         "bye-bye",
         "bye-bye.",
+        "uh",
+        "uh.",
+        "um",
+        "um.",
+        "hmm",
+        "hmm.",
+        "hm",
+        "hm.",
+        "mm",
+        "mm.",
+        "mm-hmm",
+        "mm-hmm.",
+        "mhm",
+        "mhm.",
+        "ah",
+        "ah.",
+        "eh",
+        "eh.",
+        "huh",
+        "huh.",
+        "shh",
+        "shh.",
+        "oof",
+        "ugh",
         "subtitles by the amara.org community",
         "amara.org",
         "mbc",
@@ -347,6 +371,16 @@ object UtteranceFilter {
         "abort aato",
     )
 
+    private val RUNNING_QUICK_STOP_PHRASES = setOf(
+        "stop",
+        "cancel",
+        "abort",
+        "halt",
+        "never mind",
+        "nevermind",
+        "hold on",
+    )
+
     fun clean(raw: String): String {
         val stripped = raw
             .replace(BRACKET_TAG_REGEX, " ")
@@ -355,17 +389,22 @@ object UtteranceFilter {
             .trim()
         if (stripped.isEmpty()) return ""
         val normalized = stripped.lowercase(Locale.ROOT)
-        if (normalized in HALLUCINATIONS) return ""
-        if (normalized.all { !it.isLetterOrDigit() }) return ""
+        val normalizedCore = normalized.trimEnd('.', '!', '?', ',', '…', ';', ':').trim()
+        if (normalized in HALLUCINATIONS || normalizedCore in HALLUCINATIONS) return ""
+        val alnumOnly = normalized.filter { it.isLetterOrDigit() }
+        if (alnumOnly.isEmpty()) return ""
+        // Drop single-letter non-numeric noise bursts (e.g., "a.", "i", "m") emitted by neural ASR on faint taps/breaths
+        if (alnumOnly.length == 1 && !alnumOnly[0].isDigit()) return ""
         return stripped
     }
 
-    fun isQuickStopCommand(cleanedText: String): Boolean {
+    fun isQuickStopCommand(cleanedText: String, agentRunning: Boolean = false): Boolean {
         val norm = cleanedText
             .lowercase(Locale.ROOT)
             .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
-        return norm in QUICK_STOP_PHRASES
+        if (norm in QUICK_STOP_PHRASES) return true
+        return agentRunning && norm in RUNNING_QUICK_STOP_PHRASES
     }
 }

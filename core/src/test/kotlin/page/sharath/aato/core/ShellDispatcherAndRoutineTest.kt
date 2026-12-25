@@ -354,10 +354,11 @@ class ShellDispatcherAndRoutineTest {
             val file = dir.resolve("routines.json").toFile()
             val store = RoutineStore(file)
 
-            // Seeds 3 disabled-by-default starter routines
+            // Seeds 4 starter routines: Nightly Dream enabled by default, others disabled by default
             val initial = store.list()
-            assertEquals(3, initial.size)
-            assertTrue(initial.all { !it.enabled })
+            assertEquals(4, initial.size)
+            assertTrue(initial.first { it.id == RoutineStore.ID_NIGHTLY_DREAM }.enabled)
+            assertTrue(initial.filter { it.id != RoutineStore.ID_NIGHTLY_DREAM }.all { !it.enabled })
             assertTrue(file.exists())
 
             // Disabled rules never match
@@ -414,7 +415,7 @@ class ShellDispatcherAndRoutineTest {
 
             // Reload brand-new store from disk to prove atomic JSON persistence
             val reloaded = RoutineStore(file)
-            assertEquals(4, reloaded.list().size)
+            assertEquals(5, reloaded.list().size)
             assertTrue(reloaded.get("auto-expense-logger")!!.enabled)
             assertEquals(t0, reloaded.get("auto-expense-logger")!!.lastTriggeredAtMs)
 
@@ -434,7 +435,7 @@ class ShellDispatcherAndRoutineTest {
             // Delete custom rule
             assertTrue(reloaded.delete("otp-watcher"))
             assertNull(reloaded.get("otp-watcher"))
-            assertEquals(3, RoutineStore(file).list().size)
+            assertEquals(4, RoutineStore(file).list().size)
         } finally {
             dir.toFile().deleteRecursively()
         }

@@ -33,7 +33,7 @@ data class McpConfig(
     val allowScreenControl: Boolean = true,
     val allowDataConnectors: Boolean = true,
     val allowShellAndMemory: Boolean = true,
-    val version: String = "1.7.0",
+    val version: String = "1.8.0",
 )
 
 data class McpCallEvent(
@@ -94,7 +94,8 @@ class McpServer(
         private const val SERVER_INSTRUCTIONS =
             "Aato on-device Android autonomous agent MCP server. Call the single `cli` tool with a command string " +
                 "(`phone snap`, `phone screenshot`, `phone tap @e1 --snap`, `phone type @e2 \"text\" --submit --snap`, " +
-                "`phone open \"Gmail\" --snap`, `data calendar`, `ask --mode takeover --title \"Enter PIN\"`, or Unix pipes over /memory/)."
+                "`phone open \"Gmail\" --snap`, `data calendar`, `history list`, `history search \"...\"`, `history tools`, " +
+                "`ask --mode takeover --title \"Enter PIN\"`, or Unix pipes over /memory/)."
 
         private val secureRandom = SecureRandom()
 
@@ -875,7 +876,9 @@ class McpServer(
         }
         if (cfg.allowShellAndMemory) {
             sections.add(
-                "Shell & Memory: Unix pipelines (`ls`, `cat`, `grep`, `awk`, `sed`, `json count`, `json sum <field>`) rooted at `/memory/`."
+                "Shell, History & Memory: `history list [--since 24h]`, `history show <chatId|latest> [--tools] [--raw]`, " +
+                    "`history search <query> [--chat <id>] [--tools-only]`, `history tools [--since 24h]`, `history recent [--since 24h]`, " +
+                    "plus Unix pipelines (`ls`, `cat`, `grep`, `awk`, `sed`, `json count`, `json sum <field>`) rooted at `/memory/`."
             )
         }
         val desc = "Execute an Aato CLI command string on the Android device. Supports `&&` chains and pipes; `phone screenshot` returns an image block.\n" +

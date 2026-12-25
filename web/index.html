@@ -554,7 +554,7 @@
                     <div class="flex items-center justify-between">
                       <div>
                         <div class="text-[12.5px] font-semibold text-white">Release channel</div>
-                        <div id="sim-channel-sub" class="text-[10.5px] text-white/55">Installed v1.7.0 · Signed stable</div>
+                        <div id="sim-channel-sub" class="text-[10.5px] text-white/55">Installed v1.8.0 · Signed stable</div>
                       </div>
                       <span id="sim-update-dot" class="h-2 w-2 rounded-full bg-[#34d399]"></span>
                     </div>
@@ -562,7 +562,7 @@
                       <button type="button" data-channel="stable" class="rounded-lg bg-[#232531] py-1.5 text-white">Stable</button>
                       <button type="button" data-channel="nightly" class="rounded-lg py-1.5 text-white/55 hover:text-white">Nightly</button>
                     </div>
-                    <div id="sim-update-msg" class="mt-2 text-[10.5px] font-medium text-[#34d399]">✓ Up to date · v1.7.0</div>
+                    <div id="sim-update-msg" class="mt-2 text-[10.5px] font-medium text-[#34d399]">✓ Up to date · v1.8.0</div>
                     <button type="button" id="btn-sim-update" class="mt-2 h-8 w-full rounded-xl border border-white/12 bg-[#232531] text-[11px] font-semibold text-white hover:bg-white/14">
                       Check for updates
                     </button>
@@ -620,7 +620,7 @@
             See it in motion.
           </h2>
           <p class="mt-3 max-w-[52ch] text-[0.95rem] leading-[1.65] text-[#575d6b]">
-            32 seconds of Aato v1.7 in 1:1 — always-open Live Voice Chat with Silero VAD &amp; Moonshine/Parakeet, floating Markdown Answer Cards, live screen control, ask() approvals, Volume-Down kill switch, and single-CLI MCP.
+            32 seconds of Aato in 1:1 — always-open Live Voice Chat with Silero VAD &amp; Moonshine/Parakeet, floating Markdown Answer Cards, live screen control, ask() approvals, Volume-Down kill switch, and single-CLI MCP.
           </p>
         </div>
         <a href="demo.mp4" download="aato-launch-1x1.mp4"
@@ -1260,8 +1260,8 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
             : "rounded-lg py-1.5 text-white/55 hover:text-white";
         });
         simChannelSub.textContent = chosen === "nightly"
-          ? "Installed v1.7.0 · Nightly builds from main"
-          : "Installed v1.7.0 · Signed stable";
+          ? "Installed v1.8.0 · Nightly builds from main"
+          : "Installed v1.8.0 · Signed stable";
 
         if (checkNow) {
           simUpdateMsg.textContent = "Checking GitHub Releases…";
@@ -1269,12 +1269,12 @@ git clone https://github.com/tnfssc/aato.git &amp;&amp; cd aato
           simUpdateDot.style.background = "#fbbf24";
           setTimeout(() => {
             if (chosen === "nightly") {
-              simUpdateMsg.textContent = "New Nightly ready: v1.7.1-nightly1 · 3.1 MB";
+              simUpdateMsg.textContent = "New Nightly ready: v1.8.1-nightly1 · 3.1 MB";
               simUpdateMsg.style.color = "#f4f4f7";
               simUpdateDot.style.background = "#fbbf24";
-              btnSimUpdate.textContent = "Update to v1.7.1-nightly1";
+              btnSimUpdate.textContent = "Update to v1.8.1-nightly1";
             } else {
-              simUpdateMsg.textContent = "✓ Up to date · v1.7.0";
+              simUpdateMsg.textContent = "✓ Up to date · v1.8.0";
               simUpdateMsg.style.color = "#34d399";
               simUpdateDot.style.background = "#34d399";
               btnSimUpdate.textContent = "Check for updates";

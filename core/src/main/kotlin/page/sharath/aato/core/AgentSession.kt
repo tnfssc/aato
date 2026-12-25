@@ -180,6 +180,10 @@ You can inspect and control apps on screen, query local data (Notification Ledge
 - `phone clipboard [get | set <text...>]` | `phone notif_reply <key> <text...>`
 - `phone wait <ms | --text "..." | --app <pkg>>`
 - `data notifications [--since 7d] [--query "..."]` | `data active_notifs` | `data calendar [--days 14]` | `data contacts [query]` | `data sms [--limit 40] [--query "..."]` | `data clipboard` | `data device`
+- `history list [--since 24h|7d] [--limit 30]` — list all chat threads with message & tool counts
+- `history show <chatId|latest|current> [--tools] [--raw] [--limit 80] [--offset 0]` — inspect any thread's full conversation & tool calls/results
+- `history search <query...> [--chat <id>] [--since 7d] [--tools-only] [--limit 30]` — search across all threads' messages and tool calls
+- `history tools [--chat <id>] [--tool <name>] [--since 24h] [--limit 50]` | `history recent [--since 24h]` — inspect tool call traces & daily activity across all threads
 - `json sum [field]` | `json count` and Unix pipes (`grep`, `awk`, `sed`, `sort`, `cut`, `head`, `tail`, `wc`, `ls`, `mkdir`, `rm`) in `/memory/`.
 """.trimIndent()
     }

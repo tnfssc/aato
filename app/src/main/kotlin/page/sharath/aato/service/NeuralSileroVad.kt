@@ -23,6 +23,7 @@ class NeuralSileroVad(
     minSpeechDurationMs: Int = 180,
     maxSpeechDurationSec: Float = 22f,
     threshold: Float = 0.45f,
+    private val minSegmentRms: Float = 0.0f,
 ) {
     companion object {
         const val SAMPLE_RATE = 16_000
@@ -216,9 +217,22 @@ class NeuralSileroVad(
             val seg = vad.front()
             vad.pop()
             if (seg.samples.isNotEmpty()) {
+                if (minSegmentRms > 0f && computeFloatRms(seg.samples) < minSegmentRms) {
+                    continue
+                }
                 list.add(seg.samples)
             }
         }
         return list
+    }
+
+    private fun computeFloatRms(samples: FloatArray): Float {
+        if (samples.isEmpty()) return 0f
+        var sumSq = 0.0
+        for (s in samples) {
+            val d = s.toDouble()
+            sumSq += d * d
+        }
+        return kotlin.math.sqrt(sumSq / samples.size).toFloat()
     }
 }
