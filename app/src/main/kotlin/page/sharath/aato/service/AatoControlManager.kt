@@ -24,6 +24,7 @@ import page.sharath.aato.R
 import page.sharath.aato.core.AccessibilityListCodec
 import page.sharath.aato.core.BankingAppMatcher
 import page.sharath.aato.ui.MainActivity
+import page.sharath.aato.ui.ResumeControlActivity
 
 /**
  * Coordinates Aato's sensitive OS service lifecycles for full-class banking compatibility and
@@ -44,7 +45,8 @@ import page.sharath.aato.ui.MainActivity
  */
 object AatoControlManager {
     private const val TAG = "AatoControlManager"
-    const val CHANNEL_BANKING_PAUSED = "aato_banking_paused"
+    const val CHANNEL_BANKING_PAUSED = "aato_banking_paused_v2"
+    private const val LEGACY_CHANNEL_BANKING_PAUSED = "aato_banking_paused"
     private const val NOTIF_PAUSED_ID = 4190
     private const val SECURE_ENABLED_NOTIF_LISTENERS = "enabled_notification_listeners"
 
@@ -84,7 +86,7 @@ object AatoControlManager {
             state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
     }
 
-    fun ensureAccessibilityComponentEnabled(ctx: Context): Boolean = synchronized(lock) {
+    fun ensureAccessibilityComponentEnabled(ctx: Context, waitForAms: Boolean = false): Boolean = synchronized(lock) {
         val cn = a11yComponent(ctx)
         if (!isAccessibilityComponentEnabled(ctx)) {
             runCatching {
@@ -95,19 +97,21 @@ object AatoControlManager {
                 )
             }.onFailure { Log.w(TAG, "Failed to enable accessibility component", it) }
         }
-        // Wait until AccessibilityManagerService itself has refreshed its installed-service cache
-        // (PackageManager updates first; AMS processes ACTION_PACKAGE_CHANGED asynchronously).
-        val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        val deadline = System.currentTimeMillis() + 1_800L
-        while (System.currentTimeMillis() < deadline) {
-            val inAms = runCatching {
-                am?.installedAccessibilityServiceList?.any { info ->
-                    val si = info.resolveInfo?.serviceInfo
-                    si?.packageName == ctx.packageName && si.name == AatoAccessibilityService::class.java.name
-                } == true
-            }.getOrDefault(false)
-            if (inAms) break
-            runCatching { Thread.sleep(40L) }
+        if (waitForAms) {
+            // Wait until AccessibilityManagerService itself has refreshed its installed-service cache
+            // (PackageManager updates first; AMS processes ACTION_PACKAGE_CHANGED asynchronously).
+            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            val deadline = System.currentTimeMillis() + 1_800L
+            while (System.currentTimeMillis() < deadline) {
+                val inAms = runCatching {
+                    am?.installedAccessibilityServiceList?.any { info ->
+                        val si = info.resolveInfo?.serviceInfo
+                        si?.packageName == ctx.packageName && si.name == AatoAccessibilityService::class.java.name
+                    } == true
+                }.getOrDefault(false)
+                if (inAms) break
+                runCatching { Thread.sleep(40L) }
+            }
         }
         isAccessibilityComponentEnabled(ctx)
     }
@@ -125,7 +129,7 @@ object AatoControlManager {
         }
     }
 
-    fun ensureNotificationComponentEnabled(ctx: Context): Boolean = synchronized(lock) {
+    fun ensureNotificationComponentEnabled(ctx: Context, waitForPm: Boolean = false): Boolean = synchronized(lock) {
         val cn = notifComponent(ctx)
         if (!isNotificationComponentEnabled(ctx)) {
             runCatching {
@@ -135,14 +139,16 @@ object AatoControlManager {
                     PackageManager.DONT_KILL_APP,
                 )
             }.onFailure { Log.w(TAG, "Failed to enable notification listener component", it) }
-            val intent = Intent(NotificationListenerService.SERVICE_INTERFACE).setPackage(ctx.packageName)
-            val deadline = System.currentTimeMillis() + 400L
-            while (System.currentTimeMillis() < deadline) {
-                val found = runCatching {
-                    ctx.packageManager.queryIntentServices(intent, 0).isNotEmpty()
-                }.getOrDefault(false)
-                if (found) break
-                runCatching { Thread.sleep(25L) }
+            if (waitForPm) {
+                val intent = Intent(NotificationListenerService.SERVICE_INTERFACE).setPackage(ctx.packageName)
+                val deadline = System.currentTimeMillis() + 400L
+                while (System.currentTimeMillis() < deadline) {
+                    val found = runCatching {
+                        ctx.packageManager.queryIntentServices(intent, 0).isNotEmpty()
+                    }.getOrDefault(false)
+                    if (found) break
+                    runCatching { Thread.sleep(25L) }
+                }
             }
         }
         isNotificationComponentEnabled(ctx)
@@ -272,7 +278,7 @@ object AatoControlManager {
     fun enableServiceViaSecureSettings(ctx: Context): Boolean {
         if (!hasSecureSettingsPermission(ctx)) return false
         return synchronized(lock) {
-            ensureAccessibilityComponentEnabled(ctx)
+            ensureAccessibilityComponentEnabled(ctx, waitForAms = true)
             runCatching {
                 val cr = ctx.contentResolver
                 val existing = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -482,14 +488,15 @@ object AatoControlManager {
     fun resumeControl(ctx: Context): Boolean {
         AatoApp.instance.prefs.bankingPausedByUser = false
         AatoApp.instance.prefs.bankingPausedReasonApp = ""
-        cancelPausedNotification(ctx)
         ensureAccessibilityComponentEnabled(ctx)
         resumeNotificationListener(ctx)
         if (hasSecureSettingsPermission(ctx)) {
             val ok = enableServiceViaSecureSettings(ctx)
+            if (ok) cancelPausedNotification(ctx)
             requestTileRefresh(ctx)
             return ok
         }
+        // Keep the paused notification until onServiceConnected() confirms Aato Control is back on
         openAccessibilitySettingsForAato(ctx)
         requestTileRefresh(ctx)
         return false
@@ -521,42 +528,46 @@ object AatoControlManager {
 
     private fun postPausedNotification(ctx: Context, reasonAppLabel: String?) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_BANKING_PAUSED) }
         val channel = NotificationChannel(
             CHANNEL_BANKING_PAUSED,
-            "Banking safe mode",
-            NotificationManager.IMPORTANCE_LOW,
+            "Screen Control paused",
+            NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Quick resume control when Aato Screen Control is paused for banking apps."
+            description = "Quick 1-tap shortcut to turn Aato Screen Control back on after banking."
+            setSound(null, null)
+            enableVibration(false)
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
 
-        val resumePi = PendingIntent.getBroadcast(
+        // Direct Activity PendingIntent so Android 15/16 never blocks Accessibility Settings launch
+        val resumePi = PendingIntent.getActivity(
             ctx,
             4191,
-            Intent(ctx, AatoActionReceiver::class.java).setAction(AatoActionReceiver.ACTION_RESUME_CONTROL),
+            Intent(ctx, ResumeControlActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val openSettingsPi = PendingIntent.getActivity(
+        val dismissPi = PendingIntent.getBroadcast(
             ctx,
-            4193,
-            Intent(ctx, MainActivity::class.java)
-                .putExtra(MainActivity.EXTRA_OPEN_SHEET, "banking")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            4192,
+            Intent(ctx, AatoActionReceiver::class.java)
+                .setAction(AatoActionReceiver.ACTION_DISMISS_PAUSED_NOTIF),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
         val canAutoResume = hasSecureSettingsPermission(ctx)
         val title = if (!reasonAppLabel.isNullOrBlank()) {
-            "Paused for $reasonAppLabel"
+            "Control paused for $reasonAppLabel"
         } else {
-            "Banking Safe active"
+            "Screen Control paused"
         }
         val body = if (canAutoResume) {
-            "Control & listeners hidden · Tap Resume when done"
+            "Safe for banking apps · Tap to turn Control right back on"
         } else {
-            "Control & listeners hidden · Tap to re-enable when done"
+            "Safe for banking apps · Tap to jump straight to Aato Control"
         }
 
         val notif = NotificationCompat.Builder(ctx, CHANNEL_BANKING_PAUSED)
@@ -564,11 +575,14 @@ object AatoControlManager {
             .setColor(0xFF34D399.toInt())
             .setContentTitle(title)
             .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
+            .setAutoCancel(canAutoResume)
             .setContentIntent(resumePi)
-            .addAction(0, if (canAutoResume) "Resume" else "Re-enable", resumePi)
-            .addAction(0, "Diagnostics", openSettingsPi)
+            .addAction(0, if (canAutoResume) "Turn Control on" else "Turn back on", resumePi)
+            .addAction(0, "Dismiss", dismissPi)
             .build()
 
         runCatching { nm.notify(NOTIF_PAUSED_ID, notif) }

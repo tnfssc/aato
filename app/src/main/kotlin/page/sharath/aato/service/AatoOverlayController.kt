@@ -11,6 +11,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
@@ -56,6 +57,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +70,8 @@ import page.sharath.aato.core.AgentSession
 import page.sharath.aato.data.StreamStore
 import page.sharath.aato.ui.AatoHaptics
 import page.sharath.aato.ui.MainActivity
+import page.sharath.aato.ui.theme.AatoAccent
+import page.sharath.aato.ui.theme.buildAatoPalette
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -205,6 +209,85 @@ class AatoOverlayController(
     private var lastCliCommand = ""
     private val recentCliLines = ArrayDeque<Triple<String, String, Int>>()
 
+    private data class OverlayPalette(
+        val isDark: Boolean,
+        val sheet: Int,
+        val surface: Int,
+        val surfaceRaised: Int,
+        val pillGlass: Int,
+        val codeSurface: Int,
+        val ink: Int,
+        val subInk: Int,
+        val muted: Int,
+        val primary: Int,
+        val onPrimary: Int,
+        val sheetRim: Int,
+        val surfaceBorder: Int,
+        val dockRim: Int,
+        val handle: Int,
+        val scrimAlpha: Int,
+        val emerald: Int,
+        val emeraldTint: Int,
+        val emeraldStroke: Int,
+        val amber: Int,
+        val amberTint: Int,
+        val amberStroke: Int,
+        val danger: Int,
+        val dangerTint: Int,
+        val dangerStroke: Int,
+        val orbDisc: Int,
+        val orbRim: Int,
+    )
+
+    private fun resolveOverlayPalette(): OverlayPalette {
+        val prefs = AatoApp.instance.prefs
+        val systemDark = (service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val isDark = when (prefs.themeMode.lowercase()) {
+            "light" -> false
+            "system" -> systemDark
+            else -> true
+        }
+        val accent = AatoAccent.fromId(prefs.accentPreset)
+        val p = buildAatoPalette(dark = isDark, accent = accent)
+        val sheetSolid = p.sheet.toArgb()
+        val sheetTranslucent = Color.argb(
+            if (isDark) 246 else 250,
+            Color.red(sheetSolid),
+            Color.green(sheetSolid),
+            Color.blue(sheetSolid),
+        )
+        return OverlayPalette(
+            isDark = isDark,
+            sheet = sheetTranslucent,
+            surface = p.surface.toArgb(),
+            surfaceRaised = p.surfaceRaised.toArgb(),
+            pillGlass = p.pillGlass.toArgb(),
+            codeSurface = p.codeSurface.toArgb(),
+            ink = p.ink.toArgb(),
+            subInk = p.subInk.toArgb(),
+            muted = p.muted.toArgb(),
+            primary = p.primary.toArgb(),
+            onPrimary = p.onPrimary.toArgb(),
+            sheetRim = p.sheetRim.toArgb(),
+            surfaceBorder = p.surfaceBorder.toArgb(),
+            dockRim = p.dockRim.toArgb(),
+            handle = p.handle.toArgb(),
+            scrimAlpha = if (isDark) 124 else 82,
+            emerald = p.emerald.toArgb(),
+            emeraldTint = p.emeraldTint.toArgb(),
+            emeraldStroke = p.emeraldStroke.toArgb(),
+            amber = p.amber.toArgb(),
+            amberTint = p.amberTint.toArgb(),
+            amberStroke = p.amberStroke.toArgb(),
+            danger = p.danger.toArgb(),
+            dangerTint = p.dangerTint.toArgb(),
+            dangerStroke = p.dangerStroke.toArgb(),
+            orbDisc = if (isDark) 0xF5111216.toInt() else 0xFAFFFFFF.toInt(),
+            orbRim = if (isDark) 0x24FFFFFF else 0x1A000000,
+        )
+    }
+
     init {
         scope.launch {
             AatoApp.instance.chats.chats.collectLatest {
@@ -220,6 +303,11 @@ class AatoOverlayController(
         scope.launch {
             AatoApp.instance.liveState.collectLatest {
                 if (drawerRoot != null) refreshDrawerContent()
+                refreshOrbVisual()
+            }
+        }
+        scope.launch {
+            AatoApp.instance.prefs.version.collectLatest {
                 refreshOrbVisual()
             }
         }
@@ -634,6 +722,7 @@ class AatoOverlayController(
             if (drawerRoot != null) {
                 applyDrawerLayoutForState(animate = false)
             }
+            refreshOrbVisual()
         }
     }
 
@@ -886,7 +975,9 @@ class AatoOverlayController(
         orbTucked = false
         orbDragging = false
 
+        val t = resolveOverlayPalette()
         val orb = ObsidianOrbView(service, dp, hairlinePx).apply {
+            applyTheme(discColor = t.orbDisc, rimColor = t.orbRim)
             needsYou = hasPendingAsk
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
@@ -1087,15 +1178,16 @@ class AatoOverlayController(
 
     private fun showDismissZone() {
         if (dismissZoneView != null) return
+        val t = resolveOverlayPalette()
         val circleSize = px(56)
         val circle = FrameLayout(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xE816161E.toInt())
-                setStroke(hairlinePx, 0x34FFFFFF)
+                setColor(t.pillGlass)
+                setStroke(hairlinePx, t.dockRim)
             }
             addView(
-                OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, 0xFFEAEAF0.toInt()),
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, t.ink),
                 FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER),
             )
         }
@@ -1142,10 +1234,15 @@ class AatoOverlayController(
 
     private fun updateDismissZoneVisual(armed: Boolean) {
         val c = dismissZoneCircle ?: return
+        val t = resolveOverlayPalette()
         (c.background as? GradientDrawable)?.apply {
-            setColor(if (armed) 0xF02E171B.toInt() else 0xE816161E.toInt())
-            setStroke(hairlinePx, if (armed) 0x99F87171.toInt() else 0x34FFFFFF)
+            setColor(if (armed) t.dangerTint else t.pillGlass)
+            setStroke(hairlinePx, if (armed) t.dangerStroke else t.dockRim)
         }
+        (c.getChildAt(0) as? OverlayGlyphView)?.setGlyph(
+            OverlayGlyphView.Glyph.CLOSE,
+            if (armed) t.danger else t.ink,
+        )
         c.animate()
             .scaleX(if (armed) 1.18f else 1f)
             .scaleY(if (armed) 1.18f else 1f)
@@ -1178,6 +1275,8 @@ class AatoOverlayController(
 
     private fun refreshOrbVisual() {
         val orb = orbView ?: return
+        val t = resolveOverlayPalette()
+        orb.applyTheme(discColor = t.orbDisc, rimColor = t.orbRim)
         val hasPendingAsk = activeAskPayload != null || AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         orb.needsYou = hasPendingAsk
         if (hasPendingAsk) {
@@ -1280,9 +1379,10 @@ class AatoOverlayController(
         }
         if (inOwnApp == true || !isActiveSession || isSuspended || onLockscreen) return
 
+        val t = resolveOverlayPalette()
         val sw = screenWidthPx()
         val capsuleW = computeDockCapsuleWidth(sw)
-        val capsuleH = px(50)
+        val capsuleH = px(52)
 
         val host = FrameLayout(service).apply {
             clipChildren = false
@@ -1294,18 +1394,18 @@ class AatoOverlayController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             elevation = 12f * dp
-            setPadding(px(14), 0, px(6), 0)
+            setPadding(px(16), 0, px(7), 0)
             background = GradientDrawable().apply {
-                setColor(0xF815151C.toInt())
-                cornerRadius = 25f * dp
-                setStroke(hairlinePx, 0x22FFFFFF)
+                setColor(t.pillGlass)
+                cornerRadius = 26f * dp
+                setStroke(hairlinePx, t.dockRim)
             }
         }
 
         val dot = View(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF34D399.toInt())
+                setColor(t.emerald)
             }
         }
         capsule.addView(dot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(10) })
@@ -1316,8 +1416,8 @@ class AatoOverlayController(
         }
         val title = TextView(service).apply {
             text = lastPlanSummary.ifBlank { lastStatus }
-            setTextColor(0xFFF4F4F7.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(t.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1325,8 +1425,8 @@ class AatoOverlayController(
         val sub = TextView(service).apply {
             val initSub = lastCliCommand.ifBlank { "Tap to steer · Drag to move" }
             text = initSub
-            setTextColor(0xFF8A8A9C.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(t.subInk)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = if (lastCliCommand.isNotBlank()) Typeface.MONOSPACE else Typeface.DEFAULT
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1337,7 +1437,7 @@ class AatoOverlayController(
 
         val badge = TextView(service).apply {
             text = formatStepCounter()
-            setTextColor(0xFF8A8A9C.toInt())
+            setTextColor(t.subInk)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             fontFeatureSettings = "tnum"
@@ -1348,8 +1448,7 @@ class AatoOverlayController(
         val stopBtn = FrameLayout(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF2B181C.toInt())
-                setStroke(hairlinePx, 0x44F87171)
+                setColor(t.dangerTint)
             }
             contentDescription = "Stop Aato"
             attachPressSpring(0.88f)
@@ -1359,7 +1458,7 @@ class AatoOverlayController(
             }
         }
         stopBtn.addView(
-            OverlayGlyphView(service, OverlayGlyphView.Glyph.STOP, 0xFFF87171.toInt()),
+            OverlayGlyphView(service, OverlayGlyphView.Glyph.STOP, t.danger),
             FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
         )
         capsule.addView(stopBtn, LinearLayout.LayoutParams(px(38), px(38)))
@@ -1600,16 +1699,17 @@ class AatoOverlayController(
     @SuppressLint("ClickableViewAccessibility")
     private fun attachMinimizedTakeoverPill(chatId: String) {
         if (askMinPill != null || inOwnApp == true || isActiveSession || isSuspended || onLockscreen) return
+        val t = resolveOverlayPalette()
 
         val pill = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             elevation = 12f * dp
-            setPadding(px(12), px(8), px(10), px(8))
+            setPadding(px(13), px(9), px(11), px(9))
             background = GradientDrawable().apply {
-                setColor(0xFA1B1812.toInt())
+                setColor(t.pillGlass)
                 cornerRadius = 99f * dp
-                setStroke(hairlinePx, 0x66FBBF24)
+                setStroke(hairlinePx, t.amberStroke)
             }
             contentDescription = "Continue Aato"
             attachPressSpring(0.93f)
@@ -1618,7 +1718,7 @@ class AatoOverlayController(
         val dot = View(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFFBBF24.toInt())
+                setColor(t.amber)
             }
         }
         pill.addView(dot, LinearLayout.LayoutParams(px(7), px(7)).apply { marginEnd = px(8) })
@@ -1626,7 +1726,7 @@ class AatoOverlayController(
         pill.addView(
             TextView(service).apply {
                 text = "Continue"
-                setTextColor(0xFFFDF2D0.toInt())
+                setTextColor(t.ink)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             },
@@ -1635,7 +1735,7 @@ class AatoOverlayController(
             },
         )
         pill.addView(
-            OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_RIGHT, 0xFFFBBF24.toInt()),
+            OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_RIGHT, t.amber),
             LinearLayout.LayoutParams(px(13), px(13)),
         )
 
@@ -1711,6 +1811,7 @@ class AatoOverlayController(
     private fun attachAskOverlay(chatId: String, payload: AgentSession.AskPayload) {
         removeAskViewsImmediate()
         if (inOwnApp == true || isActiveSession || isSuspended || onLockscreen) return
+        val t = resolveOverlayPalette()
 
         val isTakeover = payload.mode == AgentSession.AskMode.TAKEOVER
         val wrap = LinearLayout(service).apply {
@@ -1722,12 +1823,12 @@ class AatoOverlayController(
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = 12f * dp
-            setPadding(px(16), px(13), px(14), px(13))
+            elevation = 14f * dp
+            setPadding(px(18), px(15), px(16), px(15))
             background = GradientDrawable().apply {
-                setColor(0xFA14141B.toInt())
-                cornerRadius = 22f * dp
-                setStroke(hairlinePx, 0x48FBBF24)
+                setColor(t.sheet)
+                cornerRadius = 24f * dp
+                setStroke(hairlinePx, t.amberStroke)
             }
         }
 
@@ -1738,15 +1839,15 @@ class AatoOverlayController(
         val amberDot = View(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFFBBF24.toInt())
+                setColor(t.amber)
             }
         }
         headRow.addView(amberDot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(9) })
 
         val titleView = TextView(service).apply {
             text = payload.title.ifBlank { if (isTakeover) "Your turn in app" else "Needs your input" }
-            setTextColor(0xFFF5F5F7.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(t.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 2
         }
@@ -1758,10 +1859,10 @@ class AatoOverlayController(
                 setPadding(px(5), px(5), px(5), px(5))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0x18FFFFFF)
+                    setColor(t.surfaceRaised)
                 }
                 addView(
-                    OverlayGlyphView(service, OverlayGlyphView.Glyph.MINIMIZE, 0xFFC2C2D2.toInt()),
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.MINIMIZE, t.subInk),
                     FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
                 )
                 attachPressSpring(0.90f)
@@ -1770,7 +1871,7 @@ class AatoOverlayController(
                     minimizeTakeoverToEdgePill(chatId)
                 }
             }
-            headRow.addView(minimizeBtn, LinearLayout.LayoutParams(px(28), px(28)).apply { marginEnd = px(6) })
+            headRow.addView(minimizeBtn, LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(6) })
         }
 
         val closeBtn = FrameLayout(service).apply {
@@ -1778,10 +1879,10 @@ class AatoOverlayController(
             setPadding(px(5), px(5), px(5), px(5))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x18FFFFFF)
+                setColor(t.surfaceRaised)
             }
             addView(
-                OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, 0xFF9A9AAA.toInt()),
+                OverlayGlyphView(service, OverlayGlyphView.Glyph.CLOSE, t.subInk),
                 FrameLayout.LayoutParams(px(13), px(13), Gravity.CENTER),
             )
             attachPressSpring(0.90f)
@@ -1790,21 +1891,21 @@ class AatoOverlayController(
                 dismissAskOverlay(immediate = false)
             }
         }
-        headRow.addView(closeBtn, LinearLayout.LayoutParams(px(28), px(28)))
+        headRow.addView(closeBtn, LinearLayout.LayoutParams(px(30), px(30)))
         card.addView(headRow)
 
         if (payload.body.isNotBlank()) {
             val bodyView = TextView(service).apply {
                 text = payload.body
-                setTextColor(0xFFC8C8D4.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, px(5), 0, px(11))
+                setTextColor(t.subInk)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(0, px(6), 0, px(12))
                 maxLines = if (isTakeover) 2 else 4
                 ellipsize = TextUtils.TruncateAt.END
             }
             card.addView(bodyView)
         } else {
-            card.addView(View(service), LinearLayout.LayoutParams(1, px(9)))
+            card.addView(View(service), LinearLayout.LayoutParams(1, px(10)))
         }
 
         val actions: List<Pair<String, Boolean>> = when (payload.mode) {
@@ -1825,14 +1926,14 @@ class AatoOverlayController(
             rowItems.forEachIndexed { idx, (label, primary) ->
                 val chip = TextView(service).apply {
                     text = label
-                    setTextColor(if (primary) 0xFF09090B.toInt() else 0xFFF2F2F7.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextColor(if (primary) t.onPrimary else t.ink)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                     typeface = Typeface.create("sans-serif-medium", if (primary) Typeface.BOLD else Typeface.NORMAL)
                     gravity = Gravity.CENTER
                     maxLines = 2
-                    setPadding(px(14), px(9), px(14), px(9))
+                    setPadding(px(14), px(10), px(14), px(10))
                     background = GradientDrawable().apply {
-                        setColor(if (primary) 0xFFF4F4F6.toInt() else 0xFF262630.toInt())
+                        setColor(if (primary) t.primary else t.surfaceRaised)
                         cornerRadius = 99f * dp
                     }
                     attachPressSpring(0.95f)
@@ -1994,7 +2095,7 @@ class AatoOverlayController(
         } else {
             navPad
         }
-        panel.setPadding(px(14), px(6), px(14), padBottom)
+        panel.setPadding(px(16), px(6), px(16), padBottom)
         lp.bottomMargin = drawerImeBottomPx
 
         if (!animate || drawerImeAnimating || !isAnimationsEnabled() || lp.height <= 0) {
@@ -2017,13 +2118,13 @@ class AatoOverlayController(
         }
     }
 
-    private fun buildDrawerSheetBackground(): LayerDrawable {
-        val r = 28f * dp
+    private fun buildDrawerSheetBackground(t: OverlayPalette): LayerDrawable {
+        val r = 30f * dp
         val topRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         val rim = GradientDrawable().apply {
-            setColor(0xFA101016.toInt())
+            setColor(t.sheet)
             cornerRadii = topRadii
-            setStroke(hairlinePx, 0x22FFFFFF)
+            setStroke(hairlinePx, t.sheetRim)
         }
         return LayerDrawable(arrayOf(rim)).apply {
             // Clip left, right, and bottom strokes cleanly so only the top Bone glass edge shows
@@ -2107,10 +2208,11 @@ class AatoOverlayController(
 
     private fun showDrawerTransientHint(message: String, openAppOnTap: Boolean) {
         val label = drawerStatusLabel ?: return
+        val t = resolveOverlayPalette()
         voiceHintRunnable?.let { ui.removeCallbacks(it) }
         label.visibility = View.VISIBLE
         label.text = message
-        label.setTextColor(0xFFFBBF24.toInt())
+        label.setTextColor(t.amber)
         if (openAppOnTap) {
             label.setOnClickListener { v ->
                 AatoHaptics.tick(v)
@@ -2126,7 +2228,7 @@ class AatoOverlayController(
         }
         val restore = Runnable {
             label.setOnClickListener(null)
-            label.setTextColor(0xFF34D399.toInt())
+            label.setTextColor(t.emerald)
             updateDrawerLiveStatusStrip()
         }
         voiceHintRunnable = restore
@@ -2190,7 +2292,8 @@ class AatoOverlayController(
             lastRenderedCliSig = ""
             lastScrolledMessageId = ""
 
-            val baseScrimAlpha = 120
+            val t = resolveOverlayPalette()
+            val baseScrimAlpha = t.scrimAlpha
             val root = object : FrameLayout(service) {
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                     if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -2216,13 +2319,13 @@ class AatoOverlayController(
 
             val handleBar = View(service).apply {
                 background = GradientDrawable().apply {
-                    setColor(0x3DFFFFFF)
+                    setColor(t.handle)
                     cornerRadius = 99f * dp
                 }
             }
 
             fun setHandleGlow(glowing: Boolean) {
-                (handleBar.background as? GradientDrawable)?.setColor(if (glowing) 0x99FFFFFF.toInt() else 0x3DFFFFFF)
+                (handleBar.background as? GradientDrawable)?.setColor(if (glowing) t.ink else t.handle)
                 handleBar.animate()
                     .scaleX(if (glowing) 1.24f else 1f)
                     .setDuration(110L)
@@ -2230,7 +2333,7 @@ class AatoOverlayController(
                     .start()
             }
 
-            val topCornerRadius = 28f * dp
+            val topCornerRadius = 30f * dp
             lateinit var panel: LinearLayout
 
             fun handleDrawerMove(v: View, ev: MotionEvent) {
@@ -2368,26 +2471,26 @@ class AatoOverlayController(
             }.apply {
                 orientation = LinearLayout.VERTICAL
                 elevation = 16f * dp
-                background = buildDrawerSheetBackground()
+                background = buildDrawerSheetBackground(t)
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height + px(28), topCornerRadius)
+                        outline.setRoundRect(0, 0, view.width, view.height + px(30), topCornerRadius)
                     }
                 }
                 clipToOutline = true
-                setPadding(px(14), px(6), px(14), bottomRestOffsetPx() + px(12))
+                setPadding(px(16), px(6), px(16), bottomRestOffsetPx() + px(12))
                 isClickable = true
                 isFocusable = true
             }
 
             // Bone-style top drag handle (full drawer also supports swipe-down anywhere when at top)
             val handleBand = FrameLayout(service).apply {
-                setPadding(0, px(5), 0, px(11))
+                setPadding(0, px(6), 0, px(12))
                 addView(handleBar, FrameLayout.LayoutParams(px(36), px(4), Gravity.CENTER))
             }
             panel.addView(handleBand, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-            // Top row: Chat switcher pills + Open Full App + Close
+            // Top row: Chat switcher pills + pinned New Chat (+), Pause Control (Banking Safe), Open App
             val topRow = LinearLayout(service).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2402,14 +2505,73 @@ class AatoOverlayController(
             tabScroll.addView(tabs)
             topRow.addView(tabScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
 
+            val newChatBtn = FrameLayout(service).apply {
+                contentDescription = "New chat"
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(t.surfaceRaised)
+                }
+                addView(
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.PLUS, t.ink),
+                    FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER),
+                )
+                attachPressSpring(0.90f)
+                setOnClickListener { v ->
+                    AatoHaptics.tick(v)
+                    val app = AatoApp.instance
+                    val currentEntries = app.chats.entriesFor(drawerSelectedChatId)
+                    if (currentEntries.isNotEmpty()) {
+                        val created = app.chats.createChat(select = true)
+                        drawerSelectedChatId = created.id
+                        drawerExpanded = false
+                        lastRenderedTabsSig = ""
+                        lastRenderedMessageSig = ""
+                        applyDrawerLayoutForState(animate = true)
+                        refreshDrawerContent()
+                    }
+                    focusDrawerInput()
+                }
+            }
+            topRow.addView(newChatBtn, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(6) })
+
+            val pauseControlBtn = LinearLayout(service).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                contentDescription = "Pause Screen Control for banking apps"
+                setPadding(px(10), 0, px(11), 0)
+                background = GradientDrawable().apply {
+                    setColor(t.surfaceRaised)
+                    cornerRadius = 99f * dp
+                }
+                addView(
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.SHIELD, t.subInk),
+                    LinearLayout.LayoutParams(px(13), px(13)).apply { marginEnd = px(5) },
+                )
+                addView(
+                    TextView(service).apply {
+                        text = "Pause"
+                        setTextColor(t.ink)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    },
+                )
+                attachPressSpring(0.92f)
+                setOnClickListener { v ->
+                    AatoHaptics.confirm(v)
+                    collapseDrawer(immediate = true)
+                    AatoControlManager.pauseForBanking(service, reasonAppLabel = null, postNotification = true)
+                }
+            }
+            topRow.addView(pauseControlBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(34)).apply { marginEnd = px(6) })
+
             val expandAppBtn = FrameLayout(service).apply {
                 contentDescription = "Open full Aato app"
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFF1D1D26.toInt())
+                    setColor(t.surfaceRaised)
                 }
                 addView(
-                    OverlayGlyphView(service, OverlayGlyphView.Glyph.EXPAND, 0xFFC2C2D0.toInt()),
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.EXPAND, t.ink),
                     FrameLayout.LayoutParams(px(14), px(14), Gravity.CENTER),
                 )
                 attachPressSpring(0.90f)
@@ -2423,15 +2585,16 @@ class AatoOverlayController(
                     )
                 }
             }
-            topRow.addView(expandAppBtn, LinearLayout.LayoutParams(px(32), px(32)))
+            topRow.addView(expandAppBtn, LinearLayout.LayoutParams(px(34), px(34)))
             panel.addView(topRow)
 
             // Compact live status / voice hint strip inside drawer
             val statusTxt = TextView(service).apply {
                 text = ""
-                setTextColor(0xFF34D399.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setPadding(px(4), px(6), px(4), px(4))
+                setTextColor(t.emerald)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(px(4), px(8), px(4), px(4))
                 visibility = View.GONE
             }
             panel.addView(statusTxt)
@@ -2457,25 +2620,26 @@ class AatoOverlayController(
             msgScroll.addView(scrollContent)
             panel.addView(msgScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-            // Composer row
+            // Composer row (v1.3.0 Bone glass pill + detached 44dp action circle)
             val composerRow = LinearLayout(service).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, px(8), 0, 0)
+                setPadding(0, px(10), 0, 0)
             }
             val input = EditText(service).apply {
                 hint = "Message Aato…"
-                setHintTextColor(0xFF777788.toInt())
-                setTextColor(0xFFF4F4F7.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                maxLines = 3
+                setHintTextColor(t.muted)
+                setTextColor(t.ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                maxLines = 4
+                minHeight = px(44)
                 imeOptions = EditorInfo.IME_ACTION_SEND
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                setPadding(px(15), px(10), px(15), px(10))
+                setPadding(px(16), px(10), px(16), px(10))
                 background = GradientDrawable().apply {
-                    setColor(0xFF1A1A23.toInt())
-                    cornerRadius = 22f * dp
-                    setStroke(hairlinePx, 0x18FFFFFF)
+                    setColor(t.surface)
+                    cornerRadius = 24f * dp
+                    setStroke(hairlinePx, t.surfaceBorder)
                 }
             }
 
@@ -2500,7 +2664,7 @@ class AatoOverlayController(
                 } else {
                     drawerStatusLabel?.apply {
                         visibility = View.VISIBLE
-                        setTextColor(0xFF34D399.toInt())
+                        setTextColor(t.emerald)
                         text = "Steered · will apply on next step"
                     }
                 }
@@ -2524,13 +2688,13 @@ class AatoOverlayController(
             }
             composerRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
 
-            val sendGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, 0xFFC2C2D0.toInt())
+            val sendGlyph = OverlayGlyphView(service, OverlayGlyphView.Glyph.MIC, t.ink)
             val sendWrap = FrameLayout(service).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFF1C1C25.toInt())
+                    setColor(t.surfaceRaised)
                 }
-                addView(sendGlyph, FrameLayout.LayoutParams(px(17), px(17), Gravity.CENTER))
+                addView(sendGlyph, FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER))
                 attachPressSpring(0.90f)
                 setOnClickListener { v ->
                     val txt = input.text?.toString()?.trim().orEmpty()
@@ -2549,7 +2713,7 @@ class AatoOverlayController(
                     }
                 }
             }
-            composerRow.addView(sendWrap, LinearLayout.LayoutParams(px(42), px(42)))
+            composerRow.addView(sendWrap, LinearLayout.LayoutParams(px(44), px(44)))
             panel.addView(composerRow)
 
             input.addTextChangedListener(object : TextWatcher {
@@ -2646,42 +2810,44 @@ class AatoOverlayController(
     private fun updateDrawerSendButton() {
         val wrap = drawerSendWrap ?: return
         val glyph = drawerSendGlyph ?: return
+        val t = resolveOverlayPalette()
         val hasText = !drawerInput?.text.isNullOrBlank()
         val runningThis = AatoApp.instance.liveState.value.let { it.running && it.runningChatId == drawerSelectedChatId }
         val bg = wrap.background as? GradientDrawable
         when {
             voiceListening -> {
                 wrap.contentDescription = "Stop listening"
-                bg?.setColor(0xFF132A22.toInt())
-                bg?.setStroke(maxOf(1, (1.2f * dp).toInt()), 0xFF34D399.toInt())
-                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, 0xFF34D399.toInt())
+                bg?.setColor(t.emeraldTint)
+                bg?.setStroke(maxOf(1, (1.2f * dp).toInt()), t.emerald)
+                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, t.emerald)
             }
             hasText -> {
                 wrap.contentDescription = "Send message"
-                bg?.setColor(0xFFF4F4F6.toInt())
+                bg?.setColor(t.primary)
                 bg?.setStroke(0, 0)
-                glyph.setGlyph(OverlayGlyphView.Glyph.ARROW_UP, 0xFF09090B.toInt())
+                glyph.setGlyph(OverlayGlyphView.Glyph.ARROW_UP, t.onPrimary)
             }
             runningThis -> {
                 wrap.contentDescription = "Stop Aato"
-                bg?.setColor(0xFF2B181C.toInt())
-                bg?.setStroke(hairlinePx, 0x44F87171)
-                glyph.setGlyph(OverlayGlyphView.Glyph.STOP, 0xFFF87171.toInt())
+                bg?.setColor(t.dangerTint)
+                bg?.setStroke(0, 0)
+                glyph.setGlyph(OverlayGlyphView.Glyph.STOP, t.danger)
             }
             else -> {
                 wrap.contentDescription = "Voice message"
-                bg?.setColor(0xFF1C1C25.toInt())
-                bg?.setStroke(hairlinePx, 0x1AFFFFFF)
-                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, 0xFFC2C2D0.toInt())
+                bg?.setColor(t.surfaceRaised)
+                bg?.setStroke(0, 0)
+                glyph.setGlyph(OverlayGlyphView.Glyph.MIC, t.ink)
             }
         }
     }
 
     private fun updateDrawerLiveStatusStrip() {
         val label = drawerStatusLabel ?: return
+        val t = resolveOverlayPalette()
         if (voiceListening) {
             label.visibility = View.VISIBLE
-            label.setTextColor(0xFF34D399.toInt())
+            label.setTextColor(t.emerald)
             label.text = "Listening…"
             return
         }
@@ -2689,7 +2855,7 @@ class AatoOverlayController(
         val runningThis = live.running && live.runningChatId == drawerSelectedChatId
         if (runningThis) {
             label.visibility = View.VISIBLE
-            label.setTextColor(0xFF34D399.toInt())
+            label.setTextColor(t.emerald)
             val primary = lastPlanSummary.ifBlank { live.status.ifBlank { "Working…" } }
             val counter = formatStepCounter()
             label.text = if (counter.isNotBlank()) "$primary · $counter" else primary
@@ -2725,13 +2891,13 @@ class AatoOverlayController(
             applyDrawerLayoutForState(animate = true)
         }
 
-        // 1. Incremental chat tabs diff
+        // 1. Incremental chat tabs diff (clean borderless pills; '+' New Chat is pinned in the header)
+        val t = resolveOverlayPalette()
         val visibleChats = allChats.take(8)
-        val activeIsAlreadyEmpty = entries.isEmpty() && allChats.size == 1
         val tabsSig = buildString {
+            append(t.isDark).append(':').append(t.primary).append('|')
             append(drawerSelectedChatId).append('|')
             append(live.running).append(':').append(live.runningChatId).append('|')
-            append(activeIsAlreadyEmpty).append('|')
             for (c in visibleChats) {
                 append(c.id).append(':').append(c.title).append(':').append(c.pendingAsk).append(';')
             }
@@ -2745,9 +2911,9 @@ class AatoOverlayController(
                 val pill = LinearLayout(service).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(px(12), px(6), px(12), px(6))
+                    setPadding(px(13), px(7), px(13), px(7))
                     background = GradientDrawable().apply {
-                        setColor(if (selected) 0xFFF4F4F6.toInt() else 0xFF1C1C25.toInt())
+                        setColor(if (selected) t.primary else t.surface)
                         cornerRadius = 99f * dp
                     }
                     attachPressSpring(0.94f)
@@ -2765,64 +2931,31 @@ class AatoOverlayController(
                     val statusDot = View(service).apply {
                         background = GradientDrawable().apply {
                             shape = GradientDrawable.OVAL
-                            setColor(if (isChatRunning) 0xFF34D399.toInt() else 0xFFFBBF24.toInt())
+                            setColor(if (isChatRunning) t.emerald else t.amber)
                         }
                     }
                     pill.addView(statusDot, LinearLayout.LayoutParams(px(6), px(6)).apply { marginEnd = px(6) })
                 }
                 pill.addView(
                     TextView(service).apply {
-                        text = c.title.take(18)
+                        text = c.title.take(16)
                         setTextColor(
                             when {
-                                selected -> 0xFF09090B.toInt()
-                                c.pendingAsk -> 0xFFFBBF24.toInt()
-                                else -> 0xFFC2C2CE.toInt()
+                                selected -> t.onPrimary
+                                c.pendingAsk -> t.amber
+                                else -> t.subInk
                             },
                         )
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                         typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
                     },
                 )
                 tabs.addView(
                     pill,
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(34)).apply {
                         marginEnd = px(6)
                     },
                 )
-            }
-            if (!activeIsAlreadyEmpty) {
-                val newBtn = LinearLayout(service).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(px(10), px(6), px(12), px(6))
-                    background = GradientDrawable().apply {
-                        setColor(0xFF1A1A22.toInt())
-                        cornerRadius = 99f * dp
-                    }
-                    attachPressSpring(0.94f)
-                    setOnClickListener { v ->
-                        AatoHaptics.tick(v)
-                        val created = app.chats.createChat(select = true)
-                        drawerSelectedChatId = created.id
-                        drawerExpanded = false
-                        applyDrawerLayoutForState(animate = true)
-                        refreshDrawerContent()
-                    }
-                }
-                newBtn.addView(
-                    OverlayGlyphView(service, OverlayGlyphView.Glyph.PLUS, 0xFFA6A6B8.toInt()),
-                    LinearLayout.LayoutParams(px(12), px(12)).apply { marginEnd = px(5) },
-                )
-                newBtn.addView(
-                    TextView(service).apply {
-                        text = "New"
-                        setTextColor(0xFFA6A6B8.toInt())
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    },
-                )
-                tabs.addView(newBtn)
             }
         }
 
@@ -2859,10 +2992,12 @@ class AatoOverlayController(
 
     private fun refreshDrawerCliTail() {
         val cliBox = drawerCliContainer ?: return
+        val t = resolveOverlayPalette()
         val live = AatoApp.instance.liveState.value
         val runningThis = live.running && live.runningChatId == drawerSelectedChatId
         val tail = if (runningThis) synchronized(recentCliLines) { recentCliLines.takeLast(2) } else emptyList()
         val cliSig = buildString {
+            append(t.isDark).append('|')
             append(runningThis).append('|')
             for ((cmd, preview, code) in tail) {
                 append(code).append(':').append(cmd).append(':').append(preview.take(40)).append(';')
@@ -2881,7 +3016,7 @@ class AatoOverlayController(
             val ssb = SpannableStringBuilder()
             ssb.append("$ ")
             ssb.setSpan(
-                ForegroundColorSpan(if (code == 0) 0xFF34D399.toInt() else 0xFFF87171.toInt()),
+                ForegroundColorSpan(if (code == 0) t.emerald else t.danger),
                 0,
                 2,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -2893,7 +3028,7 @@ class AatoOverlayController(
                 TextView(service).apply {
                     text = ssb
                     typeface = Typeface.MONOSPACE
-                    setTextColor(0xFF8C8C9E.toInt())
+                    setTextColor(t.subInk)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                     setPadding(px(6), px(2), px(6), px(4))
                 },
@@ -2907,15 +3042,17 @@ class AatoOverlayController(
         runningThis: Boolean,
     ) {
         val app = AatoApp.instance
+        val t = resolveOverlayPalette()
         list.removeAllViews()
         if (entries.isEmpty()) {
             list.gravity = Gravity.BOTTOM
             val fgLabel = drawerContextAppLabel
             val header = TextView(service).apply {
                 text = if (fgLabel.isNotBlank() && fgLabel != "Aato") "$fgLabel in view" else "Ask Aato anything"
-                setTextColor(0xFF8A8A9C.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(px(4), px(6), px(4), px(9))
+                setTextColor(t.subInk)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(px(4), px(8), px(4), px(10))
             }
             list.addView(header)
 
@@ -2927,10 +3064,10 @@ class AatoOverlayController(
                 val chipRow = LinearLayout(service).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(px(14), px(12), px(13), px(12))
+                    setPadding(px(15), px(13), px(14), px(13))
                     background = GradientDrawable().apply {
-                        setColor(0xFF181822.toInt())
-                        cornerRadius = 15f * dp
+                        setColor(t.surface)
+                        cornerRadius = 18f * dp
                     }
                     attachPressSpring(0.97f)
                     setOnClickListener { v ->
@@ -2943,21 +3080,21 @@ class AatoOverlayController(
                 chipRow.addView(
                     TextView(service).apply {
                         text = qp
-                        setTextColor(0xFFEAEAF0.toInt())
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTextColor(t.ink)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                     },
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) },
                 )
                 chipRow.addView(
-                    OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_RIGHT, 0xFF6A6A7C.toInt()),
+                    OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_RIGHT, t.muted),
                     LinearLayout.LayoutParams(px(12), px(12)),
                 )
                 list.addView(
                     chipRow,
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = px(7)
+                        bottomMargin = px(8)
                     },
                 )
             }
@@ -2975,14 +3112,14 @@ class AatoOverlayController(
 
             val group = LinearLayout(service).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(px(4), px(2), px(4), px(6))
+                setPadding(px(4), px(2), px(4), px(8))
             }
             val details = LinearLayout(service).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(px(10), px(6), px(10), px(6))
+                setPadding(px(12), px(8), px(12), px(8))
                 background = GradientDrawable().apply {
-                    setColor(0xFF15151E.toInt())
-                    cornerRadius = 12f * dp
+                    setColor(t.codeSurface)
+                    cornerRadius = 14f * dp
                 }
                 visibility = if (initiallyExpanded) View.VISIBLE else View.GONE
             }
@@ -2993,7 +3130,7 @@ class AatoOverlayController(
                 ssb.append(prefix)
                 if (prefix.isNotEmpty()) {
                     ssb.setSpan(
-                        ForegroundColorSpan(if (code == 0) 0xFF34D399.toInt() else 0xFFF87171.toInt()),
+                        ForegroundColorSpan(if (code == 0) t.emerald else t.danger),
                         0,
                         prefix.length,
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -3004,14 +3141,14 @@ class AatoOverlayController(
                     TextView(service).apply {
                         text = ssb
                         typeface = Typeface.MONOSPACE
-                        setTextColor(0xFFA0A0B2.toInt())
+                        setTextColor(t.subInk)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                         setPadding(0, px(2), 0, px(3))
                     },
                 )
             }
 
-            val chevron = OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_DOWN, 0xFF8A8A9C.toInt()).apply {
+            val chevron = OverlayGlyphView(service, OverlayGlyphView.Glyph.CHEVRON_DOWN, t.subInk).apply {
                 rotation = if (initiallyExpanded) 180f else 0f
             }
             val headerRow = LinearLayout(service).apply {
@@ -3030,15 +3167,15 @@ class AatoOverlayController(
             val dot = View(service).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFF6E6E80.toInt())
+                    setColor(t.muted)
                 }
             }
             headerRow.addView(dot, LinearLayout.LayoutParams(px(5), px(5)).apply { marginEnd = px(7) })
             headerRow.addView(
                 TextView(service).apply {
                     text = "${snapshot.size} ${if (snapshot.size == 1) "step" else "steps"}"
-                    setTextColor(0xFF8A8A9C.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(t.subInk)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -3062,16 +3199,16 @@ class AatoOverlayController(
                 StreamStore.Kind.USER -> {
                     val row = LinearLayout(service).apply {
                         gravity = Gravity.END
-                        setPadding(px(36), px(4), 0, px(6))
+                        setPadding(px(40), px(4), 0, px(8))
                     }
                     val bubble = TextView(service).apply {
                         text = if (e.meta == "steer") "Steer: ${e.body}" else e.body
-                        setTextColor(0xFFF4F4F7.toInt())
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        setPadding(px(13), px(9), px(13), px(9))
+                        setTextColor(t.ink)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setPadding(px(15), px(10), px(15), px(10))
                         background = GradientDrawable().apply {
-                            setColor(0xFF23232E.toInt())
-                            cornerRadius = 18f * dp
+                            setColor(if (t.isDark) t.surfaceRaised else t.surface)
+                            cornerRadius = 20f * dp
                         }
                     }
                     row.addView(bubble)
@@ -3080,17 +3217,17 @@ class AatoOverlayController(
                 StreamStore.Kind.ASK -> {
                     val card = LinearLayout(service).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(px(13), px(10), px(13), px(10))
+                        setPadding(px(15), px(12), px(15), px(12))
                         background = GradientDrawable().apply {
-                            setColor(if (e.resolved) 0xFF181820.toInt() else 0xFF231F16.toInt())
-                            cornerRadius = 18f * dp
+                            setColor(if (e.resolved) t.surface else t.amberTint)
+                            cornerRadius = 20f * dp
                         }
                     }
                     card.addView(
                         TextView(service).apply {
                             text = e.title.ifBlank { "Needs you" }
-                            setTextColor(if (e.resolved) 0xFF9A9AAA.toInt() else 0xFFFBBF24.toInt())
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                            setTextColor(if (e.resolved) t.subInk else t.amber)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                         },
                     )
@@ -3098,9 +3235,9 @@ class AatoOverlayController(
                         card.addView(
                             TextView(service).apply {
                                 text = e.body
-                                setTextColor(0xFFD6D6E2.toInt())
-                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                                setPadding(0, px(4), 0, px(8))
+                                setTextColor(t.ink)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                                setPadding(0, px(4), 0, px(10))
                             },
                         )
                     }
@@ -3109,12 +3246,12 @@ class AatoOverlayController(
                         e.choices.take(3).forEachIndexed { idx, choice ->
                             val btn = TextView(service).apply {
                                 text = choice
-                                setTextColor(if (idx == 0) 0xFF09090B.toInt() else 0xFFF2F2F7.toInt())
+                                setTextColor(if (idx == 0) t.onPrimary else t.ink)
                                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                                 typeface = Typeface.create("sans-serif-medium", if (idx == 0) Typeface.BOLD else Typeface.NORMAL)
-                                setPadding(px(13), px(7), px(13), px(7))
+                                setPadding(px(14), px(8), px(14), px(8))
                                 background = GradientDrawable().apply {
-                                    setColor(if (idx == 0) 0xFFF4F4F6.toInt() else 0xFF282834.toInt())
+                                    setColor(if (idx == 0) t.primary else t.surfaceRaised)
                                     cornerRadius = 99f * dp
                                 }
                                 attachPressSpring(0.95f)
@@ -3148,21 +3285,21 @@ class AatoOverlayController(
                     list.addView(
                         card,
                         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            bottomMargin = px(8)
+                            bottomMargin = px(10)
                         },
                     )
                 }
                 StreamStore.Kind.DONE, StreamStore.Kind.NOTIFY -> {
                     val box = LinearLayout(service).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(px(4), px(2), px(4), px(8))
+                        setPadding(px(4), px(2), px(4), px(10))
                     }
                     if (e.title.isNotBlank() && e.title != "Done") {
                         box.addView(
                             TextView(service).apply {
                                 text = e.title
-                                setTextColor(0xFFF4F4F7.toInt())
-                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                                setTextColor(t.ink)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                             },
                         )
@@ -3170,23 +3307,23 @@ class AatoOverlayController(
                     if (e.body.isNotBlank()) {
                         box.addView(
                             TextView(service).apply {
-                                text = formatOverlayMarkdown(e.body)
-                                setTextColor(0xFFD2D2DE.toInt())
-                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                                setLineSpacing(px(2).toFloat(), 1f)
+                                text = formatOverlayMarkdown(e.body, t)
+                                setTextColor(t.ink)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                                setLineSpacing(px(3).toFloat(), 1f)
                                 setPadding(0, px(3), 0, 0)
                             },
                         )
-                        val copyIcon = OverlayGlyphView(service, OverlayGlyphView.Glyph.COPY, 0xFF8A8A9C.toInt())
+                        val copyIcon = OverlayGlyphView(service, OverlayGlyphView.Glyph.COPY, t.subInk)
                         val copyText = TextView(service).apply {
                             text = "Copy"
-                            setTextColor(0xFF8A8A9C.toInt())
+                            setTextColor(t.subInk)
                             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         }
                         val copyChip = LinearLayout(service).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, px(6), px(10), px(2))
+                            setPadding(0, px(7), px(10), px(2))
                             attachPressSpring(0.94f)
                             addView(copyIcon, LinearLayout.LayoutParams(px(12), px(12)).apply { marginEnd = px(5) })
                             addView(copyText)
@@ -3195,13 +3332,13 @@ class AatoOverlayController(
                                 val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val fullText = if (e.title.isNotBlank() && e.title != "Done") "${e.title}\n${e.body}" else e.body
                                 cm.setPrimaryClip(ClipData.newPlainText("Aato", fullText))
-                                copyIcon.setGlyph(OverlayGlyphView.Glyph.CHECK, 0xFF34D399.toInt())
+                                copyIcon.setGlyph(OverlayGlyphView.Glyph.CHECK, t.emerald)
                                 copyText.text = "Copied"
-                                copyText.setTextColor(0xFF34D399.toInt())
+                                copyText.setTextColor(t.emerald)
                                 postDelayed({
-                                    copyIcon.setGlyph(OverlayGlyphView.Glyph.COPY, 0xFF8A8A9C.toInt())
+                                    copyIcon.setGlyph(OverlayGlyphView.Glyph.COPY, t.subInk)
                                     copyText.text = "Copy"
-                                    copyText.setTextColor(0xFF8A8A9C.toInt())
+                                    copyText.setTextColor(t.subInk)
                                 }, 1400L)
                             }
                         }
@@ -3212,29 +3349,29 @@ class AatoOverlayController(
                 StreamStore.Kind.ERROR -> {
                     val errCard = LinearLayout(service).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(px(12), px(9), px(12), px(9))
+                        setPadding(px(14), px(11), px(14), px(11))
                         background = GradientDrawable().apply {
-                            setColor(0xFF281619.toInt())
-                            cornerRadius = 14f * dp
+                            setColor(t.dangerTint)
+                            cornerRadius = 16f * dp
                         }
                     }
                     errCard.addView(
                         TextView(service).apply {
                             text = "${e.title}: ${e.body}"
-                            setTextColor(0xFFF87171.toInt())
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                            setTextColor(t.danger)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                         },
                     )
                     val lastPrompt = entries.lastOrNull { it.kind == StreamStore.Kind.USER }?.body.orEmpty()
                     if (!runningThis && lastPrompt.isNotBlank()) {
                         val retryBtn = TextView(service).apply {
                             text = "Retry"
-                            setTextColor(0xFFF4F4F7.toInt())
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            setTextColor(t.ink)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                            setPadding(px(12), px(5), px(12), px(5))
+                            setPadding(px(13), px(6), px(13), px(6))
                             background = GradientDrawable().apply {
-                                setColor(0xFF252530.toInt())
+                                setColor(t.surfaceRaised)
                                 cornerRadius = 99f * dp
                             }
                             attachPressSpring(0.94f)
@@ -3252,14 +3389,14 @@ class AatoOverlayController(
                         errCard.addView(
                             retryBtn,
                             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                                topMargin = px(7)
+                                topMargin = px(8)
                             },
                         )
                     }
                     list.addView(
                         errCard,
                         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                            bottomMargin = px(8)
+                            bottomMargin = px(10)
                         },
                     )
                 }
@@ -3337,22 +3474,23 @@ class AatoOverlayController(
     private fun showCompletionBanner(chatId: String, title: String, body: String) {
         dismissCompletionBanner(immediate = true)
         if (inOwnApp == true || inProtectedApp || isSuspended || onLockscreen) return
+        val t = resolveOverlayPalette()
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             elevation = 12f * dp
-            setPadding(px(15), px(11), px(14), px(11))
+            setPadding(px(16), px(12), px(14), px(12))
             background = GradientDrawable().apply {
-                setColor(0xF815151C.toInt())
-                cornerRadius = 24f * dp
-                setStroke(hairlinePx, 0x22FFFFFF)
+                setColor(t.pillGlass)
+                cornerRadius = 26f * dp
+                setStroke(hairlinePx, t.dockRim)
             }
         }
         val dot = View(service).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF34D399.toInt())
+                setColor(t.emerald)
             }
         }
         card.addView(dot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(11) })
@@ -3361,7 +3499,7 @@ class AatoOverlayController(
         col.addView(
             TextView(service).apply {
                 text = title.ifBlank { "Done" }
-                setTextColor(0xFFF4F4F7.toInt())
+                setTextColor(t.ink)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
@@ -3371,7 +3509,7 @@ class AatoOverlayController(
         col.addView(
             TextView(service).apply {
                 text = body.replace('\n', ' ').ifBlank { "Tap to read" }
-                setTextColor(0xFF9A9AAA.toInt())
+                setTextColor(t.subInk)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -3381,12 +3519,12 @@ class AatoOverlayController(
 
         val viewChip = TextView(service).apply {
             text = "View"
-            setTextColor(0xFF09090B.toInt())
+            setTextColor(t.onPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(px(12), px(6), px(12), px(6))
+            setPadding(px(13), px(6), px(13), px(6))
             background = GradientDrawable().apply {
-                setColor(0xFFF4F4F6.toInt())
+                setColor(t.primary)
                 cornerRadius = 99f * dp
             }
             attachPressSpring(0.94f)
@@ -3557,7 +3695,7 @@ class AatoOverlayController(
     private fun px(v: Int): Int = (v * dp).toInt()
 
     /** Lightweight Markdown formatter (headings, bullets, **bold**, `code`) matching Compose RichBodyText inside native overlays. */
-    private fun formatOverlayMarkdown(raw: String): CharSequence {
+    private fun formatOverlayMarkdown(raw: String, t: OverlayPalette): CharSequence {
         val sb = SpannableStringBuilder()
         val lines = raw.trimEnd().lines()
         lines.forEachIndexed { lineIdx, line ->
@@ -3567,23 +3705,23 @@ class AatoOverlayController(
                 trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
                     val text = trimmed.dropWhile { it == '#' }.trimStart()
                     val start = sb.length
-                    appendInlineOverlayMarkdown(sb, text)
+                    appendInlineOverlayMarkdown(sb, text, t)
                     sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(0xFFF4F4F7.toInt()), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(t.ink), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
                     val bStart = sb.length
                     sb.append("•  ")
-                    sb.setSpan(ForegroundColorSpan(0xFF8A8A9C.toInt()), bStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    appendInlineOverlayMarkdown(sb, trimmed.drop(2))
+                    sb.setSpan(ForegroundColorSpan(t.subInk), bStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    appendInlineOverlayMarkdown(sb, trimmed.drop(2), t)
                 }
-                else -> appendInlineOverlayMarkdown(sb, line)
+                else -> appendInlineOverlayMarkdown(sb, line, t)
             }
         }
         return sb
     }
 
-    private fun appendInlineOverlayMarkdown(sb: SpannableStringBuilder, text: String) {
+    private fun appendInlineOverlayMarkdown(sb: SpannableStringBuilder, text: String, t: OverlayPalette) {
         var i = 0
         while (i < text.length) {
             if (i + 1 < text.length && text[i] == '*' && text[i + 1] == '*') {
@@ -3592,7 +3730,7 @@ class AatoOverlayController(
                     val start = sb.length
                     sb.append(text.substring(i + 2, end))
                     sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(0xFFF4F4F7.toInt()), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(t.ink), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     i = end + 2
                     continue
                 }
@@ -3603,7 +3741,7 @@ class AatoOverlayController(
                     val start = sb.length
                     sb.append(text.substring(i + 1, end))
                     sb.setSpan(TypefaceSpan("monospace"), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(0xFFEAEAF0.toInt()), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(t.ink), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     i = end + 1
                     continue
                 }
@@ -3628,6 +3766,15 @@ class AatoOverlayController(
     ) : View(context) {
         var needsYou: Boolean = false
         var pulse: Float = 1f
+        private var idleRimColor: Int = 0x24FFFFFF
+
+        fun applyTheme(discColor: Int, rimColor: Int) {
+            if (discPaint.color != discColor || idleRimColor != rimColor) {
+                discPaint.color = discColor
+                idleRimColor = rimColor
+                invalidate()
+            }
+        }
 
         private var cx = 0f
         private var cy = 0f
@@ -3701,7 +3848,7 @@ class AatoOverlayController(
             canvas.drawCircle(cx, cy, discR, discPaint)
 
             // Subtle perimeter hairline
-            rimPaint.color = if (needsYou) 0x88FACC15.toInt() else 0x24FFFFFF
+            rimPaint.color = if (needsYou) 0x88FACC15.toInt() else idleRimColor
             canvas.drawCircle(cx, cy, discR - rimPaint.strokeWidth * 0.5f, rimPaint)
 
             // Breathing amber ring when waiting for user
@@ -3737,6 +3884,7 @@ class AatoOverlayController(
             CHECK,
             COPY,
             MINIMIZE,
+            SHIELD,
         }
 
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -3844,6 +3992,16 @@ class AatoOverlayController(
                     path.lineTo(14f * s, 4.5f * s)
                     path.quadTo(15f * s, 4.5f * s, 15f * s, 5.5f * s)
                     path.lineTo(15f * s, 6.5f * s)
+                    canvas.drawPath(path, strokePaint)
+                }
+                Glyph.SHIELD -> {
+                    path.moveTo(12f * s, 3f * s)
+                    path.lineTo(19f * s, 6f * s)
+                    path.lineTo(19f * s, 11.5f * s)
+                    path.cubicTo(19f * s, 16.2f * s, 15.9f * s, 19.6f * s, 12f * s, 21f * s)
+                    path.cubicTo(8.1f * s, 19.6f * s, 5f * s, 16.2f * s, 5f * s, 11.5f * s)
+                    path.lineTo(5f * s, 6f * s)
+                    path.close()
                     canvas.drawPath(path, strokePaint)
                 }
             }

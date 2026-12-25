@@ -63,6 +63,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTask"
+            android:showWhenLocked="false"
             android:theme="@style/Theme.Aato.Translucent"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -80,6 +81,15 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+
+        <!-- Lightweight BAL-safe notification activity to re-enable paused Screen Control -->
+        <activity
+            android:name=".ui.ResumeControlActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:showWhenLocked="false"
+            android:theme="@style/Theme.Aato.Translucent" />
 
         <service
             android:name=".service.AatoAccessibilityService"
@@ -160,8 +170,17 @@
 
         <service
             android:name=".service.AatoAssistSessionService"
-            android:exported="false"
+            android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
+            android:name=".service.AatoRecognitionService"
+            android:exported="true"
+            android:label="Aato Assistant">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".service.AatoActionReceiver"

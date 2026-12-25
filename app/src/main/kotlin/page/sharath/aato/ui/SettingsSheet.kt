@@ -87,6 +87,7 @@ import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.core.UpdateChecker
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
+import page.sharath.aato.service.AatoAssistService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoNotificationListener
@@ -143,6 +144,7 @@ fun SettingsSheet(
     onOpenModelPicker: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenBanking: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
@@ -196,6 +198,13 @@ fun SettingsSheet(
     var notifAccessGranted by remember {
         mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
     }
+    var isDefaultAssistant by remember { mutableStateOf(AatoAssistService.isDefaultAssistant(ctx)) }
+
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        isDefaultAssistant = AatoAssistService.isDefaultAssistant(ctx)
+    }
 
     var updateState by remember { mutableStateOf<AatoUpdater.UiState>(AatoUpdater.UiState.Idle) }
 
@@ -227,6 +236,7 @@ fun SettingsSheet(
                     PackageManager.PERMISSION_GRANTED
                 hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
                 notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
+                isDefaultAssistant = AatoAssistService.isDefaultAssistant(ctx)
                 val pending = updateState
                 if (pending is AatoUpdater.UiState.PermissionNeeded && AatoUpdater.canInstallPackages(ctx)) {
                     updateState = AatoUpdater.UiState.ReadyToInstall(pending.release, pending.apkFile)
@@ -1009,11 +1019,34 @@ fun SettingsSheet(
                 AatoHairlineDivider(startInset = 50.dp)
                 SystemActionRow(
                     title = "Default Digital Assistant",
-                    subtitle = "Hold Power button to summon Aato anywhere",
-                    onClick = {
-                        ctx.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                    subtitle = if (isDefaultAssistant) {
+                        "Active · Hold Power button to summon Aato"
+                    } else {
+                        "Set as default so holding Power summons Aato"
                     },
-                    icon = { MicIcon(color = AatoColors.SubInk, size = 17.dp) },
+                    badge = if (isDefaultAssistant) "On" else null,
+                    onClick = {
+                        runCatching {
+                            assistantRoleLauncher.launch(AatoAssistService.buildRequestAssistantIntent(ctx))
+                        }.onFailure {
+                            runCatching { ctx.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
+                        }
+                    },
+                    modifier = Modifier.testTag("aato_settings_assistant"),
+                    icon = {
+                        MicIcon(
+                            color = if (isDefaultAssistant) AatoColors.Emerald else AatoColors.SubInk,
+                            size = 17.dp,
+                        )
+                    },
+                )
+                AatoHairlineDivider(startInset = 50.dp)
+                SystemActionRow(
+                    title = "Setup walkthrough",
+                    subtitle = "Replay onboarding & permission setup",
+                    onClick = onReplayOnboarding,
+                    modifier = Modifier.testTag("aato_settings_replay_onboarding"),
+                    icon = { SparkIcon(color = AatoColors.SubInk, size = 16.dp) },
                 )
                 AatoHairlineDivider(startInset = 50.dp)
                 SystemActionRow(

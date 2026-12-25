@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -170,12 +171,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        val appCtx = applicationContext
         val prefs = AatoApp.instance.prefs
-        if (!prefs.bankingPausedByUser && !prefs.onDemandControlEnabled) {
-            AatoControlManager.ensureAccessibilityComponentEnabled(this)
-            AatoControlManager.ensureNotificationComponentEnabled(this)
-        }
-        AatoControlManager.syncNotificationListenerBinding(this)
+        val shouldRestore = !prefs.bankingPausedByUser && !prefs.onDemandControlEnabled
+        Thread {
+            if (shouldRestore) {
+                AatoControlManager.ensureAccessibilityComponentEnabled(appCtx, waitForAms = false)
+                AatoControlManager.ensureNotificationComponentEnabled(appCtx, waitForPm = false)
+            }
+            AatoControlManager.syncNotificationListenerBinding(appCtx)
+        }.start()
         AatoAccessibilityService.instance?.overlay?.setInOwnApp(true)
         AatoAgentService.cancelChatNotification(this, AatoApp.instance.chats.activeChatId.value)
     }
@@ -204,7 +209,12 @@ class MainActivity : ComponentActivity() {
             val accentPreset = remember(prefsVersion) { app.prefs.accentPreset }
             val hasKey = remember(prefsVersion) { app.prefs.getApiKey().isNotBlank() }
             val onboardingCompleted = remember(prefsVersion, a11yReady) { app.prefs.onboardingCompleted }
-            val showOnboarding = !onboardingCompleted && (!hasKey || !a11yReady)
+            var replayOnboarding by remember { mutableStateOf(false) }
+            val showOnboarding = replayOnboarding || (!onboardingCompleted && (!hasKey || !a11yReady))
+
+            BackHandler(enabled = replayOnboarding) {
+                replayOnboarding = false
+            }
 
             AatoTheme(themeMode = themeMode, accentPreset = accentPreset) {
                 val isDark = AatoColors.IsDark
@@ -513,10 +523,13 @@ class MainActivity : ComponentActivity() {
                             ) { onboarding ->
                                 if (onboarding) {
                                     OnboardingScreen(
+                                        isReplay = replayOnboarding,
                                         onComplete = {
+                                            replayOnboarding = false
                                             app.prefs.onboardingCompleted = true
                                         },
                                         onRunDemoPrompt = { demoPrompt ->
+                                            replayOnboarding = false
                                             app.prefs.onboardingCompleted = true
                                             dispatchPrompt(demoPrompt)
                                         },
@@ -944,6 +957,11 @@ class MainActivity : ComponentActivity() {
                                                 onOpenBanking = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack + "banking"
+                                                },
+                                                onReplayOnboarding = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = emptyList()
+                                                    replayOnboarding = true
                                                 },
                                             )
                                         }

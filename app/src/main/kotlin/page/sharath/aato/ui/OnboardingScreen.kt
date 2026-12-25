@@ -117,6 +117,7 @@ private fun defaultModelHint(provider: String): String = when (provider) {
  */
 @Composable
 fun OnboardingScreen(
+    isReplay: Boolean = false,
     onComplete: () -> Unit,
     onRunDemoPrompt: (String) -> Unit,
     onRequestNotifPermission: () -> Unit,
@@ -138,7 +139,7 @@ fun OnboardingScreen(
     val selectedProvider = remember(prefsVersion) { app.prefs.provider }
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey(selectedProvider).isNotBlank() }
 
-    var step by remember { mutableIntStateOf(if (hasKey && !a11yReady) 1 else 0) }
+    var step by remember(isReplay) { mutableIntStateOf(if (isReplay) 0 else if (hasKey && !a11yReady) 1 else 0) }
     var verifying by remember { mutableStateOf(false) }
 
     var permRefreshTick by remember { mutableIntStateOf(0) }
@@ -246,7 +247,7 @@ fun OnboardingScreen(
                     modifier = Modifier.testTag("aato_onboarding_skip"),
                 ) {
                     Text(
-                        text = "Skip",
+                        text = if (isReplay) "Close" else "Skip",
                         style = AatoTypography.labelLarge,
                         color = AatoColors.SubInk,
                     )
@@ -317,6 +318,7 @@ fun OnboardingScreen(
                 )
             } else {
                 HandsAndLaunchStep(
+                    isReplay = isReplay,
                     a11yReady = a11yReady,
                     notifListenerReady = notifListenerReady,
                     notificationsEnabled = app.prefs.notificationsEnabled,
@@ -666,6 +668,7 @@ private fun ConnectModelStep(
 
 @Composable
 private fun HandsAndLaunchStep(
+    isReplay: Boolean,
     a11yReady: Boolean,
     notifListenerReady: Boolean,
     notificationsEnabled: Boolean,
@@ -895,7 +898,11 @@ private fun HandsAndLaunchStep(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = if (a11yReady) "Start chatting" else "Finish later & open chat",
+                    text = when {
+                        isReplay && a11yReady -> "Done"
+                        a11yReady -> "Start chatting"
+                        else -> "Finish later & open chat"
+                    },
                     style = AatoTypography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
