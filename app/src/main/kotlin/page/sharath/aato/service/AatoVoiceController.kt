@@ -76,7 +76,7 @@ class AatoVoiceController(
     @Volatile
     private var recordThread: Thread? = null
     @Volatile
-    private var activeVad: EnergyVad? = null
+    private var activeVad: NeuralSileroVad? = null
     @Volatile
     private var activeStream: AsrClient.RealtimeStreamHandle? = null
     @Volatile
@@ -255,14 +255,17 @@ class AatoVoiceController(
         val vad = activeVad
         activeVad = null
         if (flushUtterance && vad != null) {
-            val tailPcm = vad.flush()
-            if (tailPcm != null && tailPcm.isNotEmpty()) {
-                val engineSnapshot = activeEngine
-                emitStatus("Transcribing…")
-                dispatchBatchTranscription(prevGen, engineSnapshot, tailPcm, allowAfterStop = true)
+            val tailSegs = vad.flush()
+            vad.release()
+            val engineSnapshot = activeEngine
+            for (seg in tailSegs) {
+                if (seg.isNotEmpty()) {
+                    emitStatus("Transcribing…")
+                    dispatchBatchTranscription(prevGen, engineSnapshot, seg, allowAfterStop = true)
+                }
             }
         } else {
-            vad?.reset()
+            vad?.release()
         }
 
         val t = recordThread
@@ -367,41 +370,57 @@ class AatoVoiceController(
     }
 
     // -------------------------------------------------------------------------
-    // Path 2: Adaptive Energy VAD + Ultra-Fast Batch ASR (Groq / OpenAI / Custom / Local Sherpa-ONNX)
+    // Path 2: Neural Silero VAD + Ultra-Fast Batch / On-Device ASR
+    // (Moonshine Base EN, NVIDIA Parakeet 0.6B, Groq Whisper Turbo, OpenAI HTTP, Custom)
     // -------------------------------------------------------------------------
 
     private fun startVadBatchSession(gen: Int, engine: String): Boolean {
         val app = AatoApp.instance
         val prefs = app.prefs
-        if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
-            app.localAsrEngine.warmUpAsync(prefs.asrLocalModelId)
-        }
-        val vad = EnergyVad(
-            sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
-            preRollMs = 300,
-            onsetMs = 60,
-            silenceHangoverMs = prefs.asrSilenceMs,
-            minSpeechMs = 200,
-            maxUtteranceMs = 28_000,
+        val localModelId = prefs.asrLocalModelId
+        val localModelSpec = LocalAsrModelManager.specFor(localModelId)
+        val localNeedsLoad = engine == AsrClient.ENGINE_LOCAL_SHERPA && !app.localAsrEngine.isModelLoaded(localModelId)
+
+        val vad = NeuralSileroVad(
+            context = appContext,
+            silenceDurationMs = prefs.asrSilenceMs,
+            minSpeechDurationMs = 180,
+            maxSpeechDurationSec = 22f,
+            threshold = 0.45f,
         )
         activeVad = vad
         lastInterimDispatchMs = 0L
         interimInFlight.set(false)
         setListeningState(true)
-        emitStatus(
-            when {
-                engine == AsrClient.ENGINE_LOCAL_SHERPA && !app.localAsrEngine.isModelLoaded(prefs.asrLocalModelId) ->
-                    "Loading local model…"
-                mode == Mode.CONTINUOUS_LIVE -> "Listening…"
-                else -> "Listening…"
-            },
-        )
+
+        val readyLabel = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
+            "${localModelSpec.name} · ready"
+        } else {
+            "Live · ${AsrClient.engineDisplayName(engine)}"
+        }
+
+        if (localNeedsLoad) {
+            emitStatus("Loading ${localModelSpec.name}…")
+            app.localAsrEngine.warmUpAsync(localModelId) { res ->
+                if (destroyed || sessionGen.get() != gen || !recordingActive.get()) return@warmUpAsync
+                res.fold(
+                    onSuccess = { emitStatus(readyLabel) },
+                    onFailure = { err ->
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load ${localModelSpec.name}"
+                        emitStatus("Error: ${msg.take(40)}")
+                        emitError(msg)
+                    },
+                )
+            }
+        } else {
+            emitStatus(readyLabel)
+        }
 
         val supportsFastInterim = engine == AsrClient.ENGINE_GROQ ||
             engine == AsrClient.ENGINE_CUSTOM ||
-            (engine == AsrClient.ENGINE_LOCAL_SHERPA && app.localAsrEngine.isModelLoaded(prefs.asrLocalModelId))
+            engine == AsrClient.ENGINE_LOCAL_SHERPA
 
-        return startAudioCaptureLoop(gen) { samples, readCount, _ ->
+        return startAudioCaptureLoop(gen, frameSize = NeuralSileroVad.WINDOW_SAMPLES) { samples, readCount, _ ->
             val res = vad.process(samples, readCount)
             runOnMain { if (!destroyed && listening) onRms(res.rmsNormalized) }
             if (res.startedSpeech) {
@@ -409,13 +428,15 @@ class AatoVoiceController(
                 lastInterimDispatchMs = System.currentTimeMillis()
             }
 
-            // Progressive live captions while speaking so the Skydive pill shows words in real time!
-            if (res.inUtterance && res.activeSpeechMs >= 550 && supportsFastInterim) {
+            // Progressive live captions: fast for cloud (600ms), gentle for on-device (>1.8s so short commands have zero lock contention!)
+            val minInterimSpeechMs = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) 1800 else 600
+            if (res.isSpeech && res.activeSpeechMs >= minInterimSpeechMs && supportsFastInterim) {
+                val canRunLocal = engine != AsrClient.ENGINE_LOCAL_SHERPA || app.localAsrEngine.isModelLoaded(localModelId)
                 val now = System.currentTimeMillis()
-                val intervalMs = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) 750L else 600L
-                if (now - lastInterimDispatchMs >= intervalMs && interimInFlight.compareAndSet(false, true)) {
-                    val snap = vad.snapshotActiveUtterance()
-                    if (snap != null && snap.size > 6400) {
+                val intervalMs = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) 1100L else 650L
+                if (canRunLocal && now - lastInterimDispatchMs >= intervalMs && interimInFlight.compareAndSet(false, true)) {
+                    val snap = vad.snapshotActiveSamples()
+                    if (snap != null && snap.size >= 8_000) {
                         lastInterimDispatchMs = now
                         dispatchInterimTranscription(gen, engine, snap)
                     } else {
@@ -424,23 +445,32 @@ class AatoVoiceController(
                 }
             }
 
-            val completed = res.completedUtterancePcm
-            if (completed != null && completed.isNotEmpty()) {
-                emitStatus("Transcribing…")
-                if (mode == Mode.SINGLE_UTTERANCE) {
-                    // Stop recording immediately once utterance finishes in single-shot mode
-                    recordingActive.set(false)
-                    runOnMain { onRms(0f) }
-                    setListeningState(false)
-                    dispatchBatchTranscription(gen, engine, completed, allowAfterStop = true)
-                } else {
-                    dispatchBatchTranscription(gen, engine, completed, allowAfterStop = false)
+            if (res.completedSegments.isNotEmpty()) {
+                for (seg in res.completedSegments) {
+                    if (seg.isEmpty()) continue
+                    emitStatus("Transcribing…")
+                    if (mode == Mode.SINGLE_UTTERANCE) {
+                        recordingActive.set(false)
+                        runOnMain { onRms(0f) }
+                        setListeningState(false)
+                        dispatchBatchTranscription(gen, engine, seg, allowAfterStop = true)
+                        break
+                    } else {
+                        dispatchBatchTranscription(gen, engine, seg, allowAfterStop = false)
+                    }
                 }
             }
         }
     }
 
-    private fun dispatchInterimTranscription(gen: Int, engine: String, pcm16: ByteArray) {
+    private fun floatSamplesToPcm16Le(samples: FloatArray): ByteArray {
+        val shorts = ShortArray(samples.size) { i ->
+            (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        }
+        return SpeechAudioUtil.shortArrayToPcm16Le(shorts)
+    }
+
+    private fun dispatchInterimTranscription(gen: Int, engine: String, samples: FloatArray) {
         val app = AatoApp.instance
         val prefs = app.prefs
         val localModelId = prefs.asrLocalModelId
@@ -449,13 +479,13 @@ class AatoVoiceController(
             try {
                 if (destroyed || sessionGen.get() != gen || !recordingActive.get()) return@execute
                 val result = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
-                    app.localAsrEngine.transcribePcm16(
+                    app.localAsrEngine.transcribeFloatSamples(
                         modelId = localModelId,
-                        pcm16 = pcm16,
+                        samples = samples,
                         sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
                     )
                 } else {
-                    val wav = SpeechAudioUtil.pcm16ToWav(pcm16, sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
+                    val wav = SpeechAudioUtil.pcm16ToWav(floatSamplesToPcm16Le(samples), sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
                     app.asrClient.transcribeWav(cfg, wav)
                 }
                 if (destroyed || sessionGen.get() != gen || !recordingActive.get()) return@execute
@@ -472,7 +502,7 @@ class AatoVoiceController(
     private fun dispatchBatchTranscription(
         gen: Int,
         engine: String,
-        pcm16: ByteArray,
+        samples: FloatArray,
         allowAfterStop: Boolean,
     ) {
         val app = AatoApp.instance
@@ -485,13 +515,13 @@ class AatoVoiceController(
             if (!allowAfterStop && sessionGen.get() != gen) return@execute
 
             val result = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
-                app.localAsrEngine.transcribePcm16(
+                app.localAsrEngine.transcribeFloatSamples(
                     modelId = localModelId,
-                    pcm16 = pcm16,
+                    samples = samples,
                     sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
                 )
             } else {
-                val wav = SpeechAudioUtil.pcm16ToWav(pcm16, sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
+                val wav = SpeechAudioUtil.pcm16ToWav(floatSamplesToPcm16Le(samples), sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE)
                 app.asrClient.transcribeWav(cfg, wav)
             }
 
@@ -507,18 +537,26 @@ class AatoVoiceController(
                         emitError("No speech heard")
                     }
                     if (mode == Mode.CONTINUOUS_LIVE && sessionGen.get() == gen && recordingActive.get()) {
-                        emitStatus("Live · listening")
+                        val readyLabel = if (engine == AsrClient.ENGINE_LOCAL_SHERPA) {
+                            "${LocalAsrModelManager.specFor(localModelId).name} · ready"
+                        } else {
+                            "Live · ${AsrClient.engineDisplayName(engine)}"
+                        }
+                        emitStatus(readyLabel)
                     }
                 },
                 onFailure = { err ->
                     val msg = err.message?.takeIf { it.isNotBlank() } ?: "Transcription failed"
-                    Log.w("AatoVoice", "Batch ASR failed ($engine): $msg")
-                    val isFatalAuth = msg.contains("401") || msg.contains("403") || msg.contains("Invalid API", ignoreCase = true)
-                    if (mode == Mode.SINGLE_UTTERANCE || isFatalAuth) {
+                    Log.e("AatoVoice", "Batch ASR failed ($engine): $msg", err)
+                    val isFatal = engine == AsrClient.ENGINE_LOCAL_SHERPA ||
+                        msg.contains("401") ||
+                        msg.contains("403") ||
+                        msg.contains("Invalid API", ignoreCase = true)
+                    if (mode == Mode.SINGLE_UTTERANCE || isFatal) {
+                        // Never silently swallow local ONNX model failures or auth failures!
                         emitError(msg)
                     } else {
-                        // In continuous live mode, keep the mic alive through transient ASR hiccups!
-                        emitStatus("Retrying · keep speaking")
+                        emitStatus("ASR error: ${msg.take(36)}")
                     }
                 },
             )
@@ -528,6 +566,7 @@ class AatoVoiceController(
     @SuppressLint("MissingPermission")
     private fun startAudioCaptureLoop(
         gen: Int,
+        frameSize: Int = 320,
         onFrame: (samples: ShortArray, readCount: Int, rmsNormalized: Float) -> Unit,
     ): Boolean {
         val sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE
@@ -578,18 +617,25 @@ class AatoVoiceController(
         recordingActive.set(true)
         val t = Thread(
             {
-                // 20ms frame = 320 samples @ 16kHz for tight VAD + low-latency WS streaming
-                val frameSize = 320
                 val frameBuf = ShortArray(frameSize)
                 try {
                     recorder.startRecording()
                     while (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
-                        val read = recorder.read(frameBuf, 0, frameSize, AudioRecord.READ_BLOCKING)
-                        if (read > 0) {
-                            val rmsNorm = SpeechAudioUtil.computeNormalizedRms(frameBuf, read)
-                            onFrame(frameBuf, read, rmsNorm)
-                        } else if (read < 0) {
-                            break
+                        var offset = 0
+                        var failed = false
+                        while (offset < frameSize && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                            val read = recorder.read(frameBuf, offset, frameSize - offset, AudioRecord.READ_BLOCKING)
+                            if (read > 0) {
+                                offset += read
+                            } else if (read < 0) {
+                                failed = true
+                                break
+                            }
+                        }
+                        if (failed) break
+                        if (offset > 0) {
+                            val rmsNorm = SpeechAudioUtil.computeNormalizedRms(frameBuf, offset)
+                            onFrame(frameBuf, offset, rmsNorm)
                         }
                     }
                 } catch (t: Throwable) {

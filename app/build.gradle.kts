@@ -31,6 +31,7 @@ android {
         targetSdk = 36
         versionCode = aatoVersionCode
         versionName = aatoVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -115,4 +116,7 @@ dependencies {
     // On-device high-accuracy neural ASR runtime (Parakeet TDT 0.6B / Moonshine via sherpa-onnx)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.k2fsa.sherpa:sherpa-onnx:2.0.4@aar")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

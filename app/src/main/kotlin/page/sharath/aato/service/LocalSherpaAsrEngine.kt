@@ -36,29 +36,37 @@ class LocalSherpaAsrEngine(
     }
 
     /** Pre-loads the neural model in the background so the first utterance has zero cold-start lag. */
-    fun warmUpAsync(modelId: String) {
-        if (!modelManager.isInstalled(modelId)) return
-        if (isModelLoaded(modelId)) return
+    fun warmUpAsync(modelId: String, onComplete: ((Result<Unit>) -> Unit)? = null) {
+        if (!modelManager.isInstalled(modelId)) {
+            onComplete?.invoke(Result.failure(IllegalStateException("Model not installed: $modelId")))
+            return
+        }
+        if (isModelLoaded(modelId)) {
+            onComplete?.invoke(Result.success(Unit))
+            return
+        }
         warmExecutor.execute {
-            runCatching { ensureLoaded(modelId) }
-                .onFailure { Log.w("AatoLocalAsr", "Warm-up failed for $modelId", it) }
+            val res = runCatching {
+                ensureLoaded(modelId)
+                Unit
+            }.onFailure { Log.e("AatoLocalAsr", "Warm-up failed for $modelId", it) }
+            onComplete?.invoke(res)
         }
     }
 
-    /** Synchronously decodes little-endian 16kHz mono PCM16 audio into cleaned transcript text. */
-    fun transcribePcm16(
+    /** Synchronously decodes normalized float32 [-1, 1] mono audio into cleaned transcript text. */
+    fun transcribeFloatSamples(
         modelId: String,
-        pcm16: ByteArray,
+        samples: FloatArray,
         sampleRate: Int = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
     ): Result<String> = runCatching {
-        val floats = SpeechAudioUtil.pcm16LeToFloatArray(pcm16)
-        if (floats.isEmpty()) return@runCatching ""
+        if (samples.isEmpty()) return@runCatching ""
         val rec = ensureLoaded(modelId)
         val t0 = System.currentTimeMillis()
         val rawText = synchronized(lock) {
             val stream = rec.createStream()
             try {
-                stream.acceptWaveform(floats, sampleRate)
+                stream.acceptWaveform(samples, sampleRate)
                 rec.decode(stream)
                 rec.getResult(stream).text
             } finally {
@@ -66,8 +74,19 @@ class LocalSherpaAsrEngine(
             }
         }
         val elapsedMs = System.currentTimeMillis() - t0
-        Log.d("AatoLocalAsr", "Decoded ${floats.size / (sampleRate / 1000)}ms audio in ${elapsedMs}ms ($modelId)")
+        val audioMs = (samples.size * 1000L) / sampleRate.coerceAtLeast(1)
+        Log.i("AatoLocalAsr", "Decoded ${audioMs}ms audio in ${elapsedMs}ms ($modelId) -> \"${rawText.take(80)}\"")
         UtteranceFilter.clean(rawText)
+    }
+
+    /** Synchronously decodes little-endian 16kHz mono PCM16 audio into cleaned transcript text. */
+    fun transcribePcm16(
+        modelId: String,
+        pcm16: ByteArray,
+        sampleRate: Int = SpeechAudioUtil.DEFAULT_SAMPLE_RATE,
+    ): Result<String> {
+        val floats = SpeechAudioUtil.pcm16LeToFloatArray(pcm16)
+        return transcribeFloatSamples(modelId, floats, sampleRate)
     }
 
     fun unload() {

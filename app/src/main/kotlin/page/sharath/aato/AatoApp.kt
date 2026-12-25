@@ -108,6 +108,9 @@ class AatoApp : Application() {
         asrClient = AsrClient()
         localAsrModels = LocalAsrModelManager(this)
         localAsrEngine = LocalSherpaAsrEngine(localAsrModels)
+        if (prefs.asrEngine == AsrClient.ENGINE_LOCAL_SHERPA && localAsrModels.isInstalled(prefs.asrLocalModelId)) {
+            localAsrEngine.warmUpAsync(prefs.asrLocalModelId)
+        }
         runCatching { RoutineScheduler.sync(this) }
         runCatching { AatoControlManager.syncNotificationListenerBinding(this) }
     }

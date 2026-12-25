@@ -1484,11 +1484,17 @@ class AatoOverlayController(
             isActiveSession -> lastPlanSummary.ifBlank { lastStatus.ifBlank { "Working…" } }
             liveVoiceActive -> {
                 if (
+                    liveVoiceStatus.startsWith("Hearing") ||
+                    liveVoiceStatus.startsWith("Transcribing") ||
+                    liveVoiceStatus.startsWith("Loading") ||
+                    liveVoiceStatus.startsWith("Connecting") ||
+                    liveVoiceStatus.startsWith("Reconnecting") ||
                     liveVoiceStatus.startsWith("Sent:") ||
                     liveVoiceStatus.startsWith("Steered:") ||
                     liveVoiceStatus.startsWith("Replied:") ||
                     liveVoiceStatus.startsWith("Done") ||
-                    liveVoiceStatus.startsWith("Stopped")
+                    liveVoiceStatus.startsWith("Stopped") ||
+                    liveVoiceStatus.startsWith("Error:")
                 ) {
                     liveVoiceStatus
                 } else {
@@ -1496,6 +1502,7 @@ class AatoOverlayController(
                 }
             }
             skydiveInlineTypeOpen -> "Type to act"
+            liveVoiceStatus.isNotBlank() && liveVoiceStatus != "Mic muted" -> liveVoiceStatus
             else -> "Mic muted"
         }
         if (title.text?.toString() != primaryText) {
