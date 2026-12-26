@@ -61,6 +61,9 @@ object MidChainGuard {
 
     private val NAVIGATION_KEYS = setOf("home", "back", "recents", "notifications")
 
+    /** Next-step subcommands that act blindly on stale refs, coordinates, or focus. */
+    private val BLIND_TARGET_SUBCOMMANDS = setOf("tap", "click", "longpress", "type")
+
     /**
      * Returns true when the command is a UI-mutating `phone` step that could trigger a popup or app switch.
      */
@@ -100,20 +103,11 @@ object MidChainGuard {
             return AbortReason.SystemDialogAppeared(after.topWindowPackage)
         }
 
-        // 2. A newly appeared higher-layer popup/modal over an app aborts before remaining steps tap/type into it.
-        if (!intentionalNav) {
-            val popupLayerInserted = !before.hasHigherLayerPopup && after.hasHigherLayerPopup
-            val layerJumpedWithNewWindow = after.highestNonImeLayer > before.highestNonImeLayer &&
-                after.windowCount > before.windowCount
-            if (popupLayerInserted || layerJumpedWithNewWindow) {
-                return AbortReason.HigherLayerPopupAppeared(
-                    topPackage = after.topWindowPackage,
-                    beforeLayer = before.highestNonImeLayer,
-                    afterLayer = after.highestNonImeLayer,
-                )
-            }
-
-            // 3. Unexpected foreground app switch (e.g., an ad/link opened Chrome or Play Store mid-chain).
+        // 2. Unexpected foreground app switch (e.g., an ad/link opened Chrome or Play Store mid-chain)
+        // aborts before blind ref/coordinate/focus actions, while allowing normal app-internal popups
+        // (Autofill dropdowns, autocomplete menus, intentional modals) and self-checking `tap_text` steps.
+        val nextSub = nextTokens.getOrNull(1)?.lowercase(Locale.ROOT).orEmpty()
+        if (!intentionalNav && nextSub in BLIND_TARGET_SUBCOMMANDS) {
             val beforePkg = before.activePackage.trim()
             val afterPkg = after.activePackage.trim()
             if (beforePkg.isNotEmpty() &&

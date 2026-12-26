@@ -73,7 +73,39 @@ class ReliabilityFixesTest {
     }
 
     @Test
-    fun midChainGuardAbortsOnSurprisePopupSystemDialogAndUnexpectedPackageSwitch() {
+    fun structuralSettleFastScreenBeatsLegacy320msSleep() {
+        // Screen updates at t=40ms with a window-state event -> should settle well under legacy 320ms.
+        var clockMs = 1_000L
+        val eventTimeMs = 1_040L
+        val resWithEvent = StructuralUiSettle.waitUntilSettled(
+            budget = StructuralUiSettle.budgetForAction("tap"),
+            beforeDigest = "before_screen",
+            nowMs = { clockMs },
+            sleepMs = { dt -> clockMs += dt },
+            lastEventChangeMs = { if (clockMs >= eventTimeMs) eventTimeMs else 0L },
+            observeDigest = { if (clockMs >= eventTimeMs) "after_screen" else "before_screen" },
+        )
+        assertTrue(resWithEvent.settled)
+        assertEquals("after_screen", resWithEvent.finalDigest)
+        assertTrue(resWithEvent.changedFromBefore)
+        assertTrue("Expected fast settle < 320ms with event, got ${resWithEvent.elapsedMs}ms", resWithEvent.elapsedMs < 320L)
+
+        // Content-only fast change (no window event) should also settle faster than legacy 320ms.
+        clockMs = 2_000L
+        val resNoEvent = StructuralUiSettle.waitUntilSettled(
+            budget = StructuralUiSettle.budgetForAction("tap"),
+            beforeDigest = "before_screen",
+            nowMs = { clockMs },
+            sleepMs = { dt -> clockMs += dt },
+            observeDigest = { if (clockMs >= 2_040L) "after_screen" else "before_screen" },
+        )
+        assertTrue(resNoEvent.settled)
+        assertEquals("after_screen", resNoEvent.finalDigest)
+        assertTrue("Expected fast settle < 320ms without event, got ${resNoEvent.elapsedMs}ms", resNoEvent.elapsedMs < 320L)
+    }
+
+    @Test
+    fun midChainGuardAbortsOnSystemDialogAndUnexpectedSwitchWhileAllowingAutofillPopups() {
         val baseWin = MidChainGuard.WindowGuardState(
             activePackage = "com.shop.app",
             topWindowPackage = "com.shop.app",
@@ -82,7 +114,7 @@ class ReliabilityFixesTest {
             hasHigherLayerPopup = false,
             windowCount = 1,
         )
-        val promoPopup = baseWin.copy(
+        val autofillOrDropdownPopup = baseWin.copy(
             topWindowPackage = "com.shop.app",
             highestNonImeLayer = 15,
             hasHigherLayerPopup = true,
@@ -102,24 +134,27 @@ class ReliabilityFixesTest {
 
         val tapCmd = listOf("phone", "tap", "@e4")
         val typeCmd = listOf("phone", "type", "@focused", "hello")
+        val tapTextCmd = listOf("phone", "tap_text", "Confirm")
         val openCmd = listOf("phone", "open", "Settings")
 
-        // Surprise promo popup between tap and type -> MUST abort.
-        val popupAbort = MidChainGuard.evaluateStepTransition(tapCmd, typeCmd, baseWin, promoPopup)
-        assertTrue(popupAbort is MidChainGuard.AbortReason.HigherLayerPopupAppeared)
+        // App-internal popup (e.g. Autofill dropdown after tapping EditText) must NOT abort typing.
+        assertNull(MidChainGuard.evaluateStepTransition(tapCmd, typeCmd, baseWin, autofillOrDropdownPopup))
 
         // System permission dialog even after `phone open` -> MUST abort before typing/tapping.
         val permAbort = MidChainGuard.evaluateStepTransition(openCmd, typeCmd, baseWin, permissionDialog)
         assertTrue(permAbort is MidChainGuard.AbortReason.SystemDialogAppeared)
 
-        // Unexpected bounce to Chrome after `phone tap` -> MUST abort.
+        // Unexpected bounce to Chrome after `phone tap` before blind `phone type` -> MUST abort.
         val bounceAbort = MidChainGuard.evaluateStepTransition(tapCmd, typeCmd, baseWin, adBounce)
         assertTrue(bounceAbort is MidChainGuard.AbortReason.UnexpectedPackageSwitch)
 
-        // Intentional app switch via `phone open` (no popup) -> allowed to continue.
+        // Package switch before self-checking `phone tap_text` (e.g. share sheet) -> allowed.
+        assertNull(MidChainGuard.evaluateStepTransition(tapCmd, tapTextCmd, baseWin, adBounce))
+
+        // Intentional app switch via `phone open` (no system dialog) -> allowed to continue.
         assertNull(MidChainGuard.evaluateStepTransition(openCmd, typeCmd, baseWin, adBounce))
 
-        // Normal screen without popup -> allowed to continue.
+        // Normal screen without interruption -> allowed to continue.
         assertNull(MidChainGuard.evaluateStepTransition(tapCmd, typeCmd, baseWin, baseWin))
     }
 

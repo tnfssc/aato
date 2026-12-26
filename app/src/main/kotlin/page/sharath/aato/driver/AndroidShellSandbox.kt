@@ -284,23 +284,11 @@ json() { _aato_ipc json "${d}@"; }
 
             if (guardStep && beforeGuard != null) {
                 val nextTokens = parsed[idx + 1]
-                val hadSnap = tokens.any { it == "--snap" }
-                var afterGuard = runCatching { driver.peekWindowGuardState() }.getOrNull()
-                var abort = if (afterGuard != null) {
+                val afterGuard = runCatching { driver.peekWindowGuardState() }.getOrNull()
+                val abort = if (afterGuard != null) {
                     MidChainGuard.evaluateStepTransition(tokens, nextTokens, beforeGuard, afterGuard)
                 } else {
                     null
-                }
-                // Give a newly triggered popup/dialog up to 280ms (polled every 70ms) to attach when the step did not already settle via --snap.
-                if (abort == null && !hadSnap && !cancelled.get()) {
-                    repeat(4) {
-                        if (abort != null || cancelled.get()) return@repeat
-                        runCatching { Thread.sleep(70L) }
-                        afterGuard = runCatching { driver.peekWindowGuardState() }.getOrNull()
-                        if (afterGuard != null) {
-                            abort = MidChainGuard.evaluateStepTransition(tokens, nextTokens, beforeGuard, afterGuard)
-                        }
-                    }
                 }
                 if (abort != null) {
                     val skipped = parts.drop(idx + 1).joinToString(" && ")
