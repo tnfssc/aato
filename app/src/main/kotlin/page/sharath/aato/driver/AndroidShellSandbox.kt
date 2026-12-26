@@ -2,10 +2,12 @@ package page.sharath.aato.driver
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.ChatHistoryCli
+import page.sharath.aato.core.MidChainGuard
 import page.sharath.aato.core.PhoneCli
 import page.sharath.aato.core.SandboxExecutor
 import page.sharath.aato.core.SurfaceDriver
@@ -257,10 +259,14 @@ json() { _aato_ipc json "${d}@"; }
         val outBuf = StringBuilder()
         val errBuf = StringBuilder()
         var lastShot: SurfaceDriver.ScreenshotData? = null
-        for (tokens in parsed) {
+        for ((idx, tokens) in parsed.withIndex()) {
             if (cancelled.get()) {
                 return SandboxExecutor.ExecResult(outBuf.toString(), errBuf.toString() + "Cancelled\n", 130, lastShot)
             }
+            val hasNext = idx + 1 < parsed.size
+            val guardStep = hasNext && MidChainGuard.shouldCheckTransition(tokens, parsed[idx + 1])
+            val beforeGuard = if (guardStep) runCatching { driver.peekWindowGuardState() }.getOrNull() else null
+
             val res = when (tokens[0]) {
                 "phone" -> PhoneCli.dispatchPhone(driver, tokens.drop(1))
                 "history" -> dispatchHistory(tokens.drop(1))
@@ -274,6 +280,38 @@ json() { _aato_ipc json "${d}@"; }
             }
             if (res.exitCode != 0) {
                 return SandboxExecutor.ExecResult(outBuf.toString(), errBuf.toString(), res.exitCode, lastShot)
+            }
+
+            if (guardStep && beforeGuard != null) {
+                val nextTokens = parsed[idx + 1]
+                val hadSnap = tokens.any { it == "--snap" }
+                var afterGuard = runCatching { driver.peekWindowGuardState() }.getOrNull()
+                var abort = if (afterGuard != null) {
+                    MidChainGuard.evaluateStepTransition(tokens, nextTokens, beforeGuard, afterGuard)
+                } else {
+                    null
+                }
+                // Give a newly triggered popup/dialog up to 280ms (polled every 70ms) to attach when the step did not already settle via --snap.
+                if (abort == null && !hadSnap && !cancelled.get()) {
+                    repeat(4) {
+                        if (abort != null || cancelled.get()) return@repeat
+                        runCatching { Thread.sleep(70L) }
+                        afterGuard = runCatching { driver.peekWindowGuardState() }.getOrNull()
+                        if (afterGuard != null) {
+                            abort = MidChainGuard.evaluateStepTransition(tokens, nextTokens, beforeGuard, afterGuard)
+                        }
+                    }
+                }
+                if (abort != null) {
+                    val skipped = parts.drop(idx + 1).joinToString(" && ")
+                    Log.i("AatoMidChainGuard", "abort=${abort.message()} skipped=\"$skipped\"")
+                    val freshSnap = runCatching { driver.snapshot(includeAll = false).toCompactText() }.getOrDefault("")
+                    outBuf.append("\n[MID_CHAIN_ABORT] ${abort.message()}. Stopped before running: $skipped\n")
+                    if (freshSnap.isNotEmpty()) {
+                        outBuf.append("\n").append(freshSnap).append('\n')
+                    }
+                    return SandboxExecutor.ExecResult(outBuf.toString(), errBuf.toString(), 2, lastShot)
+                }
             }
         }
         return SandboxExecutor.ExecResult(outBuf.toString(), errBuf.toString(), 0, lastShot)

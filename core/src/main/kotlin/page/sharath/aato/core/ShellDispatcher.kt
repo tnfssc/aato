@@ -53,9 +53,10 @@ object PhoneCli {
         }
 
         val wantSnap = flags["snap"] == "true"
+        val preActionDigest = if (wantSnap) runCatching { driver.peekStructuralDigest() }.getOrNull() else null
         fun withOptionalSnap(res: SandboxExecutor.ExecResult): SandboxExecutor.ExecResult {
             if (!wantSnap || res.exitCode != 0) return res
-            driver.waitFor(ms = 320L)
+            driver.waitForUiSettle(actionKind = sub, beforeDigest = preActionDigest)
             val snapText = driver.snapshot(includeAll = false).toCompactText()
             val merged = buildString {
                 val base = res.stdout.trimEnd()

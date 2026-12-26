@@ -36,8 +36,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import page.sharath.aato.AatoApp
+import page.sharath.aato.core.LiveTargetResolver
+import page.sharath.aato.core.MidChainGuard
 import page.sharath.aato.core.PolicyGuard
 import page.sharath.aato.core.ScreenTreePruner
+import page.sharath.aato.core.StructuralUiSettle
 import page.sharath.aato.core.SurfaceDriver
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -66,7 +69,12 @@ class AatoAccessibilityService : AccessibilityService() {
     private val refLabels = ConcurrentHashMap<String, String>()
     private val refPackages = ConcurrentHashMap<String, String>()
     private val refNodes = ConcurrentHashMap<String, AccessibilityNodeInfo>()
+    private val refMeta = ConcurrentHashMap<String, Pair<String, String>>()
     private val appLabelCache = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    var lastUiChangeEpochMs: Long = 0L
+        private set
 
     @Volatile
     var lastForegroundPackage: String = ""
@@ -201,6 +209,7 @@ class AatoAccessibilityService : AccessibilityService() {
         if (locked) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastUiChangeEpochMs = System.currentTimeMillis()
                 val pkg = event.packageName?.toString().orEmpty()
                 // Ignore SystemUI, Android system, IME windows, and our own TYPE_ACCESSIBILITY_OVERLAY events
                 val isImeWin = pkg.isNotBlank() &&
@@ -216,6 +225,7 @@ class AatoAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                lastUiChangeEpochMs = System.currentTimeMillis()
                 if (::overlay.isInitialized && !page.sharath.aato.ui.MainActivity.isForeground) {
                     val imeOpen = windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
                     overlay.onExternalImeChanged(imeOpen)
@@ -427,7 +437,7 @@ class AatoAccessibilityService : AccessibilityService() {
                 )
                 continue
             }
-            if (!includeAll && kind == ScreenTreePruner.WindowKind.SYSTEM && winPkg == "com.android.systemui" && winBounds.height() < sh / 2) {
+            if (!includeAll && isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
                 continue
             }
 
@@ -478,6 +488,7 @@ class AatoAccessibilityService : AccessibilityService() {
             refBounds[el.ref] = el.bounds
             refLabels[el.ref] = el.text.ifEmpty { el.contentDesc }
             refPackages[el.ref] = pe.sourcePackage
+            refMeta[el.ref] = el.stableUid to el.viewId
             nodeMap[pe.sourceIdentityHash]?.let { srcNode ->
                 refNodes[el.ref] = AccessibilityNodeInfo(srcNode)
             }
@@ -495,6 +506,18 @@ class AatoAccessibilityService : AccessibilityService() {
             "pkg=${state.packageName} includeAll=$includeAll raw=$totalRawVisited kept=${elements.size} (I=${pruned.stats.keptInteractive},C=${pruned.stats.keptContext}) collapsed=${pruned.stats.collapsedCardChildren} droppedBudget=${pruned.stats.droppedByBudget} imeSkipped=${pruned.stats.imeWindowSkipped} chars=${snap.toCompactText().length} ms=${String.format(java.util.Locale.ROOT, "%.1f", elapsedMs)}",
         )
         return snap
+    }
+
+    private fun isThinSystemBarChrome(
+        kind: ScreenTreePruner.WindowKind,
+        winPkg: String,
+        isFocused: Boolean,
+        winBounds: Rect,
+        screenHeight: Int,
+    ): Boolean {
+        if (kind != ScreenTreePruner.WindowKind.SYSTEM || winPkg != "com.android.systemui") return false
+        if (isFocused) return false
+        return winBounds.bottom <= screenHeight / 8 || winBounds.top >= (screenHeight * 7) / 8
     }
 
     private fun mapWindowKind(type: Int): ScreenTreePruner.WindowKind = when (type) {
@@ -848,6 +871,205 @@ class AatoAccessibilityService : AccessibilityService() {
         )
     }
 
+    /**
+     * Lightweight read-only structural SHA-256 digest without suspending overlays.
+     * Used by [StructuralUiSettle] to wait until slow screens finish settling cleanly.
+     */
+    fun peekStructuralDigest(): String {
+        if (AatoControlManager.isDeviceLocked(this)) return ""
+        val (sw, sh) = screenSize()
+        val screenRect = Rect(0, 0, sw, sh)
+        val wins = (windows ?: emptyList()).sortedByDescending { it.layer }
+        val digestNodes = ArrayList<StructuralUiSettle.DigestNode>(96)
+        var topPkg = lastForegroundPackage
+        var topPkgAssigned = false
+        var visited = 0
+
+        for (win in wins) {
+            if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                win.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
+                win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            ) continue
+            val root = win.root ?: continue
+            val winPkg = root.packageName?.toString().orEmpty()
+            val winBounds = Rect()
+            win.getBoundsInScreen(winBounds)
+            val kind = mapWindowKind(win.type)
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
+                continue
+            }
+            if (!topPkgAssigned && winPkg.isNotBlank() && winPkg != packageName && win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                topPkg = winPkg
+                topPkgAssigned = true
+            }
+            val kindName = kind.name
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(root)
+            val rawR = Rect()
+            while (stack.isNotEmpty() && visited < 360) {
+                val node = stack.removeLast()
+                visited++
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(rawR)
+                val clipped = Rect(rawR)
+                val visibleRect = clipped.intersect(screenRect) && clipped.width() >= 4 && clipped.height() >= 4
+                if (visibleRect) {
+                    val text = node.text?.toString()?.trim().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val stateDesc = node.stateDescription?.toString()?.trim().orEmpty()
+                    val clickable = node.isClickable
+                    val editable = node.isEditable
+                    val scrollable = node.isScrollable
+                    val checkable = node.isCheckable
+                    if (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable || checkable) {
+                        val checkedNow = if (Build.VERSION.SDK_INT >= 36) {
+                            node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                        } else {
+                            @Suppress("DEPRECATION")
+                            node.isChecked
+                        }
+                        digestNodes.add(
+                            StructuralUiSettle.DigestNode(
+                                windowType = kindName,
+                                windowLayer = win.layer,
+                                className = node.className?.toString().orEmpty(),
+                                viewId = node.viewIdResourceName.orEmpty(),
+                                text = text,
+                                contentDesc = desc,
+                                stateDesc = stateDesc,
+                                normLeft = (clipped.left * 1000) / sw,
+                                normTop = (clipped.top * 1000) / sh,
+                                normRight = (clipped.right * 1000) / sw,
+                                normBottom = (clipped.bottom * 1000) / sh,
+                                clickable = clickable,
+                                editable = editable,
+                                scrollable = scrollable,
+                                checkable = checkable,
+                                checked = checkedNow,
+                                enabled = node.isEnabled,
+                            ),
+                        )
+                    }
+                }
+                val cc = node.childCount
+                for (i in cc - 1 downTo 0) {
+                    node.getChild(i)?.let { stack.addLast(it) }
+                }
+            }
+        }
+        return StructuralUiSettle.computeNodesDigest(topPkg, digestNodes)
+    }
+
+    /**
+     * Lightweight read-only window-layer snapshot for [MidChainGuard] (no overlay suspend).
+     */
+    fun peekWindowGuardState(): MidChainGuard.WindowGuardState {
+        val (_, sh) = screenSize()
+        val wins = windows ?: emptyList()
+        val relevant = mutableListOf<Triple<AccessibilityWindowInfo, String, ScreenTreePruner.WindowKind>>()
+        val winRect = Rect()
+        for (win in wins) {
+            if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                win.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
+                win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            ) continue
+            val root = win.root ?: continue
+            val winPkg = root.packageName?.toString().orEmpty()
+            win.getBoundsInScreen(winRect)
+            val kind = mapWindowKind(win.type)
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winRect, sh)) {
+                continue
+            }
+            relevant.add(Triple(win, winPkg, kind))
+        }
+        val ordered = relevant.sortedWith(
+            compareByDescending<Triple<AccessibilityWindowInfo, String, ScreenTreePruner.WindowKind>> { it.first.layer }
+                .thenByDescending { it.third == ScreenTreePruner.WindowKind.SYSTEM }
+                .thenByDescending { it.first.isFocused }
+                .thenByDescending { it.first.isActive },
+        )
+        val activeApp = ordered.firstOrNull { it.third == ScreenTreePruner.WindowKind.APPLICATION && it.first.isActive && it.first.isFocused }
+            ?: ordered.firstOrNull { it.third == ScreenTreePruner.WindowKind.APPLICATION && it.first.isActive }
+            ?: ordered.firstOrNull { it.third == ScreenTreePruner.WindowKind.APPLICATION }
+        val top = ordered.firstOrNull()
+        val hasSystemDialog = ordered.any { it.third == ScreenTreePruner.WindowKind.SYSTEM }
+        val hasHigherLayerPopup = activeApp != null && ordered.any { (w, _, k) ->
+            w.id != activeApp.first.id && (w.layer > activeApp.first.layer || k == ScreenTreePruner.WindowKind.SYSTEM)
+        }
+        return MidChainGuard.WindowGuardState(
+            activePackage = activeApp?.second?.ifBlank { lastForegroundPackage } ?: lastForegroundPackage,
+            topWindowPackage = top?.second.orEmpty(),
+            highestNonImeLayer = top?.first?.layer ?: 0,
+            hasSystemDialog = hasSystemDialog,
+            hasHigherLayerPopup = hasHigherLayerPopup,
+            windowCount = ordered.size,
+        )
+    }
+
+    /**
+     * Read-only live element scan for silent off-target button snapping (no overlay suspend).
+     */
+    private fun peekLiveElementsForSnap(policy: PolicyGuard): List<SurfaceDriver.ElementInfo> {
+        val (sw, sh) = screenSize()
+        val screenRect = Rect(0, 0, sw, sh)
+        val wins = (windows ?: emptyList()).sortedWith(
+            compareByDescending<AccessibilityWindowInfo> { it.layer }
+                .thenByDescending { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }
+                .thenByDescending { it.isFocused }
+                .thenByDescending { it.isActive },
+        )
+        val rawWindows = mutableListOf<ScreenTreePruner.RawWindow>()
+        val nodeMap = HashMap<Long, AccessibilityNodeInfo>(128)
+        val seq = longArrayOf(0L)
+        val webViewHydrated = booleanArrayOf(true) // Never sleep 180ms during a tap snap
+        for (win in wins) {
+            if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                win.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
+                win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            ) continue
+            val root = win.root ?: continue
+            val winPkg = root.packageName?.toString().orEmpty()
+            if (winPkg == packageName || policy.isBlocked(winPkg)) continue
+            val winBounds = Rect()
+            win.getBoundsInScreen(winBounds)
+            val kind = mapWindowKind(win.type)
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
+                continue
+            }
+            val ancestors = HashSet<AccessibilityNodeInfo>()
+            val winRaw = intArrayOf(0)
+            val rawRoot = convertNodeToRaw(
+                node = root,
+                winPkg = winPkg,
+                policy = policy,
+                screenRect = screenRect,
+                includeAll = false,
+                depth = 0,
+                ancestors = ancestors,
+                nodeMap = nodeMap,
+                seq = seq,
+                rawCount = winRaw,
+                webViewHydrated = webViewHydrated,
+                maxRawNodes = 900,
+            )
+            if (rawRoot != null) {
+                rawWindows.add(
+                    ScreenTreePruner.RawWindow(
+                        windowId = win.id,
+                        packageName = winPkg,
+                        kind = kind,
+                        layer = win.layer,
+                        isActive = win.isActive,
+                        isFocused = win.isFocused,
+                        bounds = SurfaceDriver.Bounds(winBounds.left, winBounds.top, winBounds.right, winBounds.bottom),
+                        root = rawRoot,
+                    ),
+                )
+            }
+        }
+        return ScreenTreePruner.prune(rawWindows, sw, sh, includeAll = false).elements.map { it.element }
+    }
+
     /** Maps normalized 0..1000 coords to physical pixels (passes through raw px if > 1000). */
     private fun resolvePoint(rawX: Int, rawY: Int): Pair<Float, Float> {
         val (sw, sh) = screenSize()
@@ -872,8 +1094,36 @@ class AatoAccessibilityService : AccessibilityService() {
         policy.checkActionAllowed(pkg, label, approved)?.let { return "BLOCKED: $it" }
 
         val (sw, sh) = screenSize()
-        val cx = bounds.centerX.toFloat().coerceIn(2f, (sw - 2).toFloat())
-        val cy = bounds.centerY.toFloat().coerceIn(2f, (sh - 2).toFloat())
+        var targetBounds = bounds
+        val cachedNode = refNodes[ref]
+        if (cachedNode != null && cachedNode.refresh() && cachedNode.isVisibleToUser) {
+            val liveRect = Rect()
+            cachedNode.getBoundsInScreen(liveRect)
+            val clipped = Rect(liveRect)
+            if (clipped.intersect(Rect(0, 0, sw, sh)) && clipped.width() >= 4 && clipped.height() >= 4) {
+                targetBounds = SurfaceDriver.Bounds(clipped.left, clipped.top, clipped.right, clipped.bottom)
+            }
+        } else {
+            val meta = refMeta[ref]
+            if (meta != null) {
+                val liveEls = runCatching { peekLiveElementsForSnap(policy) }.getOrDefault(emptyList())
+                val recovered = LiveTargetResolver.resolveDriftedRef(
+                    expectedUid = meta.first,
+                    expectedViewId = meta.second,
+                    expectedLabel = label,
+                    liveElements = liveEls,
+                    screenWidth = sw,
+                    screenHeight = sh,
+                    expectedBounds = bounds,
+                )
+                if (recovered != null) {
+                    targetBounds = recovered.element.bounds
+                    Log.i("AatoTargetSnap", "ref=$ref recovered=${recovered.strategy} label=\"$label\" px=(${recovered.pixelCenterX},${recovered.pixelCenterY})")
+                }
+            }
+        }
+        val cx = targetBounds.centerX.toFloat().coerceIn(2f, (sw - 2).toFloat())
+        val cy = targetBounds.centerY.toFloat().coerceIn(2f, (sh - 2).toFloat())
 
         var tappedOk = false
         val result = overlay.withOverlaySuspended(settleMs = 55L) {
@@ -917,12 +1167,30 @@ class AatoAccessibilityService : AccessibilityService() {
         if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val st = getCurrentState()
         if (policy.isBlocked(st.packageName)) return "BLOCKED: ${st.packageName} is restricted."
-        val (px, py) = resolvePoint(x, y)
+        val (rawPx, rawPy) = resolvePoint(x, y)
+        var px = rawPx
+        var py = rawPy
+        var snapNote = ""
+        if (x in 0..1000 && y in 0..1000) {
+            val (sw, sh) = screenSize()
+            val liveEls = runCatching { peekLiveElementsForSnap(policy) }.getOrDefault(emptyList())
+            val snapped = LiveTargetResolver.snapCoordinate(x, y, liveEls, sw, sh)
+            if (snapped != null && snapped.strategy == LiveTargetResolver.SnapStrategy.NEAREST_INTERACTIVE) {
+                px = snapped.pixelCenterX.toFloat()
+                py = snapped.pixelCenterY.toFloat()
+                val snapLabel = snapped.element.text.ifBlank { snapped.element.contentDesc }.take(40)
+                snapNote = " (snapped to \"$snapLabel\" dist=${String.format(java.util.Locale.ROOT, "%.1f", snapped.distanceNorm)})"
+                Log.i(
+                    "AatoTargetSnap",
+                    "raw=($x,$y) snappedPx=(${px.toInt()},${py.toInt()}) label=\"$snapLabel\" dist=${String.format(java.util.Locale.ROOT, "%.1f", snapped.distanceNorm)}",
+                )
+            }
+        }
         var tappedOk = false
         val result = overlay.withOverlaySuspended(settleMs = 55L) {
             val ok = dispatchTapGesture(px, py, if (longPress) 650L else 75L)
             tappedOk = ok
-            if (ok) "Tapped ($x,$y) -> px(${px.toInt()},${py.toInt()})" else "Tap failed at ($x,$y)"
+            if (ok) "Tapped ($x,$y) -> px(${px.toInt()},${py.toInt()})$snapNote" else "Tap failed at ($x,$y)"
         }
         if (tappedOk && AatoApp.instance.prefs.touchRipplesEnabled) {
             overlay.showTapFeedback(px, py, longPress)
@@ -1484,6 +1752,7 @@ class AatoAccessibilityService : AccessibilityService() {
         refBounds.clear()
         refLabels.clear()
         refPackages.clear()
+        refMeta.clear()
     }
 
     companion object {
