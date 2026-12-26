@@ -11,7 +11,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
+import android.util.Log
 import page.sharath.aato.AatoApp
+import page.sharath.aato.core.MidChainGuard
+import page.sharath.aato.core.StructuralUiSettle
 import page.sharath.aato.core.SurfaceDriver
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
@@ -316,6 +319,29 @@ class AndroidSurfaceDriver(
             Thread.sleep(150L)
         }
         return if (cancelled) "Wait cancelled" else "Wait timed out"
+    }
+
+    override fun peekStructuralDigest(): String? =
+        AatoAccessibilityService.instance?.peekStructuralDigest()
+
+    override fun peekWindowGuardState(): MidChainGuard.WindowGuardState? =
+        AatoAccessibilityService.instance?.peekWindowGuardState()
+
+    override fun waitForUiSettle(actionKind: String, beforeDigest: String?): String {
+        val svc = AatoAccessibilityService.instance ?: return waitFor(ms = 320L)
+        val budget = StructuralUiSettle.budgetForAction(actionKind)
+        val res = StructuralUiSettle.waitUntilSettled(
+            budget = budget,
+            beforeDigest = beforeDigest,
+            isCancelled = { cancelled },
+            lastEventChangeMs = { svc.lastUiChangeEpochMs },
+            observeDigest = { svc.peekStructuralDigest() },
+        )
+        Log.i(
+            "AatoUiSettle",
+            "action=$actionKind settled=${res.settled} ms=${res.elapsedMs} samples=${res.samples} changed=${res.changedFromBefore}",
+        )
+        return if (cancelled) "Settle cancelled" else "Settled(${res.settled}) in ${res.elapsedMs}ms"
     }
 
     override fun queryData(source: String, args: List<String>): SurfaceDriver.DataQueryResult =

@@ -154,8 +154,8 @@ object ScreenTreePruner {
             }
             if (win.root == null) continue
             if (!includeAll && win.kind == WindowKind.SYSTEM && win.packageName == "com.android.systemui") {
-                // Skip thin status/navigation bars, keep full notification shade / quick settings.
-                if (win.bounds.height < sh / 2) continue
+                // Skip unfocused edge status/navigation bars, keep focused SystemUI popups & notification shade.
+                if (!win.isFocused && (win.bounds.bottom <= sh / 8 || win.bounds.top >= (sh * 7) / 8)) continue
             }
             survivingWindows.add(win)
         }

@@ -168,6 +168,9 @@ interface SurfaceDriver {
     fun openUrl(url: String): String
     fun listApps(query: String? = null): List<AppInfo>
     fun waitFor(ms: Long? = null, text: String? = null, packageName: String? = null): String
+    fun waitForUiSettle(actionKind: String = "tap", beforeDigest: String? = null): String = waitFor(ms = 320L)
+    fun peekStructuralDigest(): String? = null
+    fun peekWindowGuardState(): MidChainGuard.WindowGuardState? = null
 
     fun queryData(source: String, args: List<String>): DataQueryResult
 
