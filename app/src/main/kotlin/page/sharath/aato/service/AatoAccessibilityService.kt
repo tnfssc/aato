@@ -503,7 +503,7 @@ class AatoAccessibilityService : AccessibilityService() {
         )
         Log.i(
             "AatoPerception",
-            "pkg=${state.packageName} includeAll=$includeAll raw=$totalRawVisited kept=${elements.size} (I=${pruned.stats.keptInteractive},C=${pruned.stats.keptContext}) collapsed=${pruned.stats.collapsedCardChildren} droppedBudget=${pruned.stats.droppedByBudget} imeSkipped=${pruned.stats.imeWindowSkipped} chars=${snap.toCompactText().length} ms=${String.format(java.util.Locale.ROOT, "%.1f", elapsedMs)}",
+            "pkg=${state.packageName} includeAll=$includeAll raw=$totalRawVisited kept=${elements.size} (I=${pruned.stats.keptInteractive},C=${pruned.stats.keptContext}) collapsed=${pruned.stats.collapsedCardChildren} droppedBudget=${pruned.stats.droppedByBudget} imeSkipped=${pruned.stats.imeWindowSkipped} ms=${String.format(java.util.Locale.ROOT, "%.1f", elapsedMs)}",
         )
         return snap
     }
@@ -563,10 +563,12 @@ class AatoAccessibilityService : AccessibilityService() {
 
             val rawText = node.text?.toString()?.trim().orEmpty()
             val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
-            val hint = node.hintText?.toString()?.trim().orEmpty()
-            val stateDesc = node.stateDescription?.toString()?.trim().orEmpty()
+            val rawHint = node.hintText?.toString()?.trim().orEmpty()
+            val rawStateDesc = node.stateDescription?.toString()?.trim().orEmpty()
             val text = policy.redactSensitiveText(rawText)
             val desc = policy.redactSensitiveText(rawDesc)
+            val hint = policy.redactSensitiveText(rawHint)
+            val stateDesc = policy.redactSensitiveText(rawStateDesc)
             val viewId = node.viewIdResourceName.orEmpty()
 
             val actions = node.actionList
@@ -1167,30 +1169,12 @@ class AatoAccessibilityService : AccessibilityService() {
         if (AatoControlManager.isDeviceLocked(this)) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val st = getCurrentState()
         if (policy.isBlocked(st.packageName)) return "BLOCKED: ${st.packageName} is restricted."
-        val (rawPx, rawPy) = resolvePoint(x, y)
-        var px = rawPx
-        var py = rawPy
-        var snapNote = ""
-        if (x in 0..1000 && y in 0..1000) {
-            val (sw, sh) = screenSize()
-            val liveEls = runCatching { peekLiveElementsForSnap(policy) }.getOrDefault(emptyList())
-            val snapped = LiveTargetResolver.snapCoordinate(x, y, liveEls, sw, sh)
-            if (snapped != null && snapped.strategy == LiveTargetResolver.SnapStrategy.NEAREST_INTERACTIVE) {
-                px = snapped.pixelCenterX.toFloat()
-                py = snapped.pixelCenterY.toFloat()
-                val snapLabel = snapped.element.text.ifBlank { snapped.element.contentDesc }.take(40)
-                snapNote = " (snapped to \"$snapLabel\" dist=${String.format(java.util.Locale.ROOT, "%.1f", snapped.distanceNorm)})"
-                Log.i(
-                    "AatoTargetSnap",
-                    "raw=($x,$y) snappedPx=(${px.toInt()},${py.toInt()}) label=\"$snapLabel\" dist=${String.format(java.util.Locale.ROOT, "%.1f", snapped.distanceNorm)}",
-                )
-            }
-        }
+        val (px, py) = resolvePoint(x, y)
         var tappedOk = false
         val result = overlay.withOverlaySuspended(settleMs = 55L) {
             val ok = dispatchTapGesture(px, py, if (longPress) 650L else 75L)
             tappedOk = ok
-            if (ok) "Tapped ($x,$y) -> px(${px.toInt()},${py.toInt()})$snapNote" else "Tap failed at ($x,$y)"
+            if (ok) "Tapped ($x,$y) -> px(${px.toInt()},${py.toInt()})" else "Tap failed at ($x,$y)"
         }
         if (tappedOk && AatoApp.instance.prefs.touchRipplesEnabled) {
             overlay.showTapFeedback(px, py, longPress)

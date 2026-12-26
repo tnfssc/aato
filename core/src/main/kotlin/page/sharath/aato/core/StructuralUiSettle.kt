@@ -54,39 +54,39 @@ object StructuralUiSettle {
 
     fun budgetForAction(actionKind: String): SettleBudget = when (actionKind.lowercase(Locale.ROOT)) {
         "open", "openurl", "intent", "settings" -> SettleBudget(
-            minWaitMs = 240L,
-            quietWindowMs = 240L,
+            minWaitMs = 160L,
+            quietWindowMs = 180L,
             maxWaitMs = 1_800L,
-            pollIntervalMs = 90L,
-            staleUnchangedWaitMs = 550L,
+            pollIntervalMs = 75L,
+            staleUnchangedWaitMs = 480L,
         )
         "tap", "click", "longpress", "tap_text", "key" -> SettleBudget(
-            minWaitMs = 140L,
-            quietWindowMs = 220L,
+            minWaitMs = 90L,
+            quietWindowMs = 170L,
             maxWaitMs = 1_350L,
-            pollIntervalMs = 85L,
-            staleUnchangedWaitMs = 450L,
+            pollIntervalMs = 70L,
+            staleUnchangedWaitMs = 380L,
         )
         "scroll", "swipe", "scroll_to" -> SettleBudget(
-            minWaitMs = 170L,
-            quietWindowMs = 210L,
+            minWaitMs = 110L,
+            quietWindowMs = 160L,
             maxWaitMs = 1_100L,
-            pollIntervalMs = 85L,
-            staleUnchangedWaitMs = 350L,
+            pollIntervalMs = 70L,
+            staleUnchangedWaitMs = 320L,
         )
         "type" -> SettleBudget(
-            minWaitMs = 110L,
-            quietWindowMs = 180L,
+            minWaitMs = 70L,
+            quietWindowMs = 130L,
             maxWaitMs = 900L,
-            pollIntervalMs = 80L,
+            pollIntervalMs = 65L,
             staleUnchangedWaitMs = 260L,
         )
         else -> SettleBudget(
-            minWaitMs = 150L,
-            quietWindowMs = 220L,
+            minWaitMs = 100L,
+            quietWindowMs = 170L,
             maxWaitMs = 1_200L,
-            pollIntervalMs = 85L,
-            staleUnchangedWaitMs = 420L,
+            pollIntervalMs = 70L,
+            staleUnchangedWaitMs = 360L,
         )
     }
 
@@ -200,7 +200,14 @@ object StructuralUiSettle {
         var prevDigest = observeDigest()
         var samples = 1
         var consecutiveMatches = 1
-        var lastChangeMs = maxOf(nowMs(), lastEventChangeMs())
+        val firstSampleMs = nowMs()
+        val eventMs = lastEventChangeMs()
+        val unchangedInitially = !beforeDigest.isNullOrEmpty() && prevDigest == beforeDigest
+        var lastChangeMs = when {
+            eventMs in startMs..firstSampleMs -> eventMs
+            unchangedInitially -> startMs
+            else -> firstSampleMs
+        }
 
         while (!isCancelled() && nowMs() < deadlineMs) {
             val rem = (deadlineMs - nowMs()).coerceAtMost(poll)
