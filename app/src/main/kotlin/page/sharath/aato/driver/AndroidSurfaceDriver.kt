@@ -158,22 +158,35 @@ class AndroidSurfaceDriver(
             "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
             "accessibility", "a11y" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "app", "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "date", "time" -> Settings.ACTION_DATE_SETTINGS
+            "language", "keyboard" -> Settings.ACTION_LOCALE_SETTINGS
+            "about" -> Settings.ACTION_DEVICE_INFO_SETTINGS
+            "developer" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            "network" -> Settings.ACTION_NETWORK_OPERATOR_SETTINGS
+            "security" -> Settings.ACTION_SECURITY_SETTINGS
+            "privacy" -> Settings.ACTION_PRIVACY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val fallbackAction = when (normalized) {
             "wifi", "internet" -> Settings.ACTION_WIFI_SETTINGS
             "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "network" -> Settings.ACTION_WIRELESS_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
-        val started = runCatching {
-            context.startActivity(Intent(primaryAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
-        }.getOrElse {
+        val pm = context.packageManager
+        val primaryIntent = Intent(primaryAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val started = if (primaryIntent.resolveActivity(pm) != null) {
             runCatching {
-                context.startActivity(Intent(fallbackAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                context.startActivity(primaryIntent)
                 true
             }.getOrDefault(false)
-        }
+        } else {
+            false
+        } || runCatching {
+            context.startActivity(Intent(fallbackAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
         return if (started) "Opened $normalized settings" else "Failed to open $normalized settings"
     }
 
@@ -182,13 +195,28 @@ class AndroidSurfaceDriver(
         if (targetPkg != null && app.policy.isBlocked(targetPkg)) {
             return "BLOCKED: Refusing to open $targetPkg (blocked by safety policy)."
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+        val pm = context.packageManager
+        val targetedIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (targetPkg != null) setPackage(targetPkg)
         }
+        if (targetPkg != null && targetedIntent.resolveActivity(pm) != null) {
+            return runCatching {
+                context.startActivity(targetedIntent)
+                "Opened $uri in $targetPkg"
+            }.getOrElse { t ->
+                "Failed to open intent '$uri': ${t.message ?: t.javaClass.simpleName}"
+            }
+        }
+        val genericIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (genericIntent.resolveActivity(pm) == null) {
+            return "Failed to open intent '$uri': no app can handle this link"
+        }
         return runCatching {
-            context.startActivity(intent)
-            if (targetPkg != null) "Opened $uri in $targetPkg" else "Opened $uri"
+            context.startActivity(genericIntent)
+            "Opened $uri"
         }.getOrElse { t ->
             "Failed to open intent '$uri': ${t.message ?: t.javaClass.simpleName}"
         }
