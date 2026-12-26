@@ -44,7 +44,53 @@ interface SurfaceDriver {
         val checked: Boolean = false,
         val password: Boolean = false,
         val sensitive: Boolean = false,
-    )
+        val enabled: Boolean = true,
+        val focused: Boolean = false,
+        val hint: String = "",
+        val stateDesc: String = "",
+        val windowLayer: Int = 0,
+        val windowType: String = "APPLICATION",
+        val stableUid: String = "",
+    ) {
+        fun toCompactLine(screenWidth: Int, screenHeight: Int): String {
+            val sw = screenWidth.coerceAtLeast(1)
+            val sh = screenHeight.coerceAtLeast(1)
+            val flags = buildString {
+                if (clickable) append('C')
+                if (editable) append('E')
+                if (scrollable) append('S')
+                if (checkable) append(if (checked) "K+" else "K-")
+                if (focused) append('F')
+                if (!enabled) append('D')
+                if (password) append('P')
+                if (sensitive) append('!')
+            }
+            val shortCls = className.substringAfterLast('.')
+            val baseLabel = when {
+                text.isNotBlank() && contentDesc.isNotBlank() &&
+                    !contentDesc.equals(text, ignoreCase = true) &&
+                    !text.contains(contentDesc, ignoreCase = true) -> "$text ($contentDesc)"
+                text.isNotBlank() -> text
+                contentDesc.isNotBlank() -> contentDesc
+                else -> ""
+            }
+            val stateAlreadyPresent = stateDesc.isNotBlank() && (
+                baseLabel.equals(stateDesc, ignoreCase = true) ||
+                    baseLabel.split(" · ").any { it.trim().equals(stateDesc, ignoreCase = true) }
+                )
+            val withState = if (stateDesc.isNotBlank() && !stateAlreadyPresent) {
+                if (baseLabel.isNotEmpty()) "$baseLabel · $stateDesc" else stateDesc
+            } else {
+                baseLabel
+            }
+            val label = withState.replace('\n', ' ').take(140)
+            val nx = (bounds.centerX * 1000) / sw
+            val ny = (bounds.centerY * 1000) / sh
+            val idShort = viewId.substringAfterLast('/')
+            val idSuffix = if (idShort.isNotBlank()) " #$idShort" else ""
+            return "$ref [$shortCls:$flags] \"$label\" @($nx,$ny)$idSuffix"
+        }
+    }
 
     data class Snapshot(
         val state: SurfaceState,
@@ -70,29 +116,7 @@ interface SurfaceDriver {
                 sb.append("(no readable elements — consider `phone screenshot`)\n")
             } else {
                 for (e in elements) {
-                    val flags = buildString {
-                        if (e.clickable) append('C')
-                        if (e.editable) append('E')
-                        if (e.scrollable) append('S')
-                        if (e.checkable) append(if (e.checked) "K+" else "K-")
-                        if (e.password) append('P')
-                        if (e.sensitive) append('!')
-                    }
-                    val shortCls = e.className.substringAfterLast('.')
-                    val label = when {
-                        e.text.isNotBlank() && e.contentDesc.isNotBlank() &&
-                            !e.contentDesc.equals(e.text, ignoreCase = true) &&
-                            !e.text.contains(e.contentDesc, ignoreCase = true) -> "${e.text} (${e.contentDesc})"
-                        e.text.isNotBlank() -> e.text
-                        e.contentDesc.isNotBlank() -> e.contentDesc
-                        else -> ""
-                    }.replace('\n', ' ').take(140)
-                    val nx = (e.bounds.centerX * 1000) / sw
-                    val ny = (e.bounds.centerY * 1000) / sh
-                    sb.append("${e.ref} [$shortCls:$flags] \"$label\" @($nx,$ny)")
-                    val idShort = e.viewId.substringAfterLast('/')
-                    if (idShort.isNotBlank()) sb.append(" #$idShort")
-                    sb.append('\n')
+                    sb.append(e.toCompactLine(sw, sh)).append('\n')
                 }
             }
             sb.append("</untrusted_screen_data>")

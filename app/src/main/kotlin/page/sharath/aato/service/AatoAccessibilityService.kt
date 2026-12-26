@@ -24,6 +24,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.util.Base64
+import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.PolicyGuard
+import page.sharath.aato.core.ScreenTreePruner
 import page.sharath.aato.core.SurfaceDriver
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -385,116 +387,252 @@ class AatoAccessibilityService : AccessibilityService() {
         }
 
         val (sw, sh) = screenSize()
-        val screenRect = Rect(0, 0, sw, sh)
 
         clearCachedNodes()
-        val elements = mutableListOf<SurfaceDriver.ElementInfo>()
-        var rawNodes = 0
-        var refIdx = 0
+        val wins = (windows ?: emptyList()).sortedWith(
+            compareByDescending<AccessibilityWindowInfo> { it.layer }
+                .thenByDescending { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }
+                .thenByDescending { it.isFocused }
+                .thenByDescending { it.isActive },
+        )
+        val rawWindows = mutableListOf<ScreenTreePruner.RawWindow>()
+        val nodeMap = HashMap<Long, AccessibilityNodeInfo>(256)
+        val seq = longArrayOf(0L)
+        var totalRawVisited = 0
+        val webViewHydrated = booleanArrayOf(false)
+        val screenRect = Rect(0, 0, sw, sh)
 
-        val wins = windows ?: emptyList()
         for (win in wins) {
-            if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+            if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                win.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+            ) continue
             val root = win.root ?: continue
             val winPkg = root.packageName?.toString().orEmpty()
-            if (!includeAll && winPkg == "com.android.systemui" && win.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
-                val wr = Rect()
-                win.getBoundsInScreen(wr)
-                if (wr.height() < sh / 2) continue
-            }
             if (policy.isBlocked(winPkg)) continue
-
-            val stack = ArrayDeque<AccessibilityNodeInfo>()
-            stack.addLast(root)
-            while (stack.isNotEmpty()) {
-                val node = stack.removeLast()
-                rawNodes++
-                var cc = node.childCount
-                if (cc == 0 && node.className?.toString() == "android.webkit.WebView") {
-                    // Chromium WebView lazily hydrates virtual DOM children on first accessibility query
-                    runCatching { Thread.sleep(180L) }
-                    node.refresh()
-                    cc = node.childCount
-                }
-                for (c in cc - 1 downTo 0) {
-                    node.getChild(c)?.let { stack.addLast(it) }
-                }
-
-                if (!node.isVisibleToUser) continue
-                val rawR = Rect()
-                node.getBoundsInScreen(rawR)
-                val clipped = Rect(rawR)
-                if (!clipped.intersect(screenRect)) continue
-                if (clipped.width() < 4 || clipped.height() < 4) continue
-
-                val isPwd = node.isPassword
-                val isSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
-                val rawText = node.text?.toString()?.trim().orEmpty()
-                val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
-                val hint = node.hintText?.toString()?.trim().orEmpty()
-                val text = policy.redactSensitiveText(rawText.ifEmpty { hint })
-                val desc = policy.redactSensitiveText(rawDesc)
-                val viewId = node.viewIdResourceName.orEmpty()
-
-                val actions = node.actionList
-                val hasClickAction = node.isClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
-                val hasScrollAction = node.isScrollable || actions.any {
-                    it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                }
-                val isEditable = node.isEditable || node.className?.toString()?.contains("EditText") == true
-
-                val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
-                val meaningfulInteractive = isEditable || node.isCheckable || hasScrollAction ||
-                    (hasClickAction && (hasLabel || viewId.isNotEmpty() || cc == 0))
-
-                if (!includeAll && !meaningfulInteractive && !hasLabel) continue
-
-                // Skip redundant giant full-screen empty clickable backdrops
-                val coversWholeScreen = clipped.width() > sw * 0.92 && clipped.height() > sh * 0.85
-                if (!includeAll && coversWholeScreen && !hasScrollAction && !hasLabel && !isEditable) continue
-
-                refIdx++
-                val ref = "@e$refIdx"
-                val bounds = SurfaceDriver.Bounds(clipped.left, clipped.top, clipped.right, clipped.bottom)
-                refBounds[ref] = bounds
-                refLabels[ref] = text.ifEmpty { desc }
-                refPackages[ref] = winPkg
-                refNodes[ref] = AccessibilityNodeInfo(node)
-
-                val checkedNow = if (Build.VERSION.SDK_INT >= 36) {
-                    node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
-                } else {
-                    @Suppress("DEPRECATION")
-                    node.isChecked
-                }
-
-                elements.add(
-                    SurfaceDriver.ElementInfo(
-                        ref = ref,
-                        className = node.className?.toString().orEmpty(),
-                        text = text,
-                        contentDesc = desc,
-                        viewId = viewId,
-                        bounds = bounds,
-                        clickable = hasClickAction,
-                        editable = isEditable,
-                        scrollable = hasScrollAction,
-                        checkable = node.isCheckable,
-                        checked = checkedNow,
-                        password = isPwd,
-                        sensitive = isSensitive,
-                    )
+            val winBounds = Rect()
+            win.getBoundsInScreen(winBounds)
+            val kind = mapWindowKind(win.type)
+            if (!includeAll && kind == ScreenTreePruner.WindowKind.INPUT_METHOD) {
+                rawWindows.add(
+                    ScreenTreePruner.RawWindow(
+                        windowId = win.id,
+                        packageName = winPkg,
+                        kind = kind,
+                        layer = win.layer,
+                        isActive = win.isActive,
+                        isFocused = win.isFocused,
+                        bounds = SurfaceDriver.Bounds(winBounds.left, winBounds.top, winBounds.right, winBounds.bottom),
+                        root = null,
+                    ),
                 )
-                if (!includeAll && elements.size >= 400) break
+                continue
+            }
+            if (!includeAll && kind == ScreenTreePruner.WindowKind.SYSTEM && winPkg == "com.android.systemui" && winBounds.height() < sh / 2) {
+                continue
+            }
+
+            val ancestors = HashSet<AccessibilityNodeInfo>()
+            val winRawCount = intArrayOf(0)
+            val rawRoot = convertNodeToRaw(
+                node = root,
+                winPkg = winPkg,
+                policy = policy,
+                screenRect = screenRect,
+                includeAll = includeAll,
+                depth = 0,
+                ancestors = ancestors,
+                nodeMap = nodeMap,
+                seq = seq,
+                rawCount = winRawCount,
+                webViewHydrated = webViewHydrated,
+                maxRawNodes = if (includeAll) 3_000 else 1_800,
+            )
+            totalRawVisited += winRawCount[0]
+            if (rawRoot != null) {
+                rawWindows.add(
+                    ScreenTreePruner.RawWindow(
+                        windowId = win.id,
+                        packageName = winPkg,
+                        kind = kind,
+                        layer = win.layer,
+                        isActive = win.isActive,
+                        isFocused = win.isFocused,
+                        bounds = SurfaceDriver.Bounds(winBounds.left, winBounds.top, winBounds.right, winBounds.bottom),
+                        root = rawRoot,
+                    ),
+                )
             }
         }
 
-        return SurfaceDriver.Snapshot(
+        val pruned = ScreenTreePruner.prune(
+            windows = rawWindows,
+            screenWidth = sw,
+            screenHeight = sh,
+            includeAll = includeAll,
+        )
+
+        val elements = ArrayList<SurfaceDriver.ElementInfo>(pruned.elements.size)
+        for (pe in pruned.elements) {
+            val el = pe.element
+            elements.add(el)
+            refBounds[el.ref] = el.bounds
+            refLabels[el.ref] = el.text.ifEmpty { el.contentDesc }
+            refPackages[el.ref] = pe.sourcePackage
+            nodeMap[pe.sourceIdentityHash]?.let { srcNode ->
+                refNodes[el.ref] = AccessibilityNodeInfo(srcNode)
+            }
+        }
+
+        val elapsedMs = (System.nanoTime() - t0) / 1e6
+        val snap = SurfaceDriver.Snapshot(
             state = state,
             elements = elements,
-            elapsedMs = (System.nanoTime() - t0) / 1e6,
-            rawNodeCount = rawNodes,
+            elapsedMs = elapsedMs,
+            rawNodeCount = totalRawVisited,
         )
+        Log.i(
+            "AatoPerception",
+            "pkg=${state.packageName} includeAll=$includeAll raw=$totalRawVisited kept=${elements.size} (I=${pruned.stats.keptInteractive},C=${pruned.stats.keptContext}) collapsed=${pruned.stats.collapsedCardChildren} droppedBudget=${pruned.stats.droppedByBudget} imeSkipped=${pruned.stats.imeWindowSkipped} chars=${snap.toCompactText().length} ms=${String.format(java.util.Locale.ROOT, "%.1f", elapsedMs)}",
+        )
+        return snap
+    }
+
+    private fun mapWindowKind(type: Int): ScreenTreePruner.WindowKind = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> ScreenTreePruner.WindowKind.APPLICATION
+        AccessibilityWindowInfo.TYPE_SYSTEM -> ScreenTreePruner.WindowKind.SYSTEM
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> ScreenTreePruner.WindowKind.INPUT_METHOD
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> ScreenTreePruner.WindowKind.ACCESSIBILITY_OVERLAY
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> ScreenTreePruner.WindowKind.SPLIT_SCREEN_DIVIDER
+        else -> ScreenTreePruner.WindowKind.OTHER
+    }
+
+    private fun convertNodeToRaw(
+        node: AccessibilityNodeInfo,
+        winPkg: String,
+        policy: PolicyGuard,
+        screenRect: Rect,
+        includeAll: Boolean,
+        depth: Int,
+        ancestors: HashSet<AccessibilityNodeInfo>,
+        nodeMap: HashMap<Long, AccessibilityNodeInfo>,
+        seq: LongArray,
+        rawCount: IntArray,
+        webViewHydrated: BooleanArray,
+        maxRawNodes: Int,
+    ): ScreenTreePruner.RawScreenNode? {
+        if (depth > ScreenTreePruner.MAX_DEPTH || rawCount[0] >= maxRawNodes) return null
+        if (!includeAll && depth > 0 && !node.isVisibleToUser) return null
+        if (!ancestors.add(node)) return null
+        try {
+            rawCount[0]++
+            var cc = node.childCount
+            val clsName = node.className?.toString().orEmpty()
+            if (cc == 0 && !webViewHydrated[0] && clsName == "android.webkit.WebView") {
+                webViewHydrated[0] = true
+                runCatching { Thread.sleep(180L) }
+                node.refresh()
+                cc = node.childCount
+            }
+
+            val rawR = Rect()
+            node.getBoundsInScreen(rawR)
+            val bounds = SurfaceDriver.Bounds(rawR.left, rawR.top, rawR.right, rawR.bottom)
+
+            val rawText = node.text?.toString()?.trim().orEmpty()
+            val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = node.hintText?.toString()?.trim().orEmpty()
+            val stateDesc = node.stateDescription?.toString()?.trim().orEmpty()
+            val text = policy.redactSensitiveText(rawText)
+            val desc = policy.redactSensitiveText(rawDesc)
+            val viewId = node.viewIdResourceName.orEmpty()
+
+            val actions = node.actionList
+            val hasClickAction = node.isClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+            val hasScrollAction = node.isScrollable || actions.any {
+                it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            val isEditable = node.isEditable || clsName.contains("EditText")
+            val checkedNow = if (Build.VERSION.SDK_INT >= 36) {
+                node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+            } else {
+                @Suppress("DEPRECATION")
+                node.isChecked
+            }
+
+            val children = if (cc > 0) {
+                val list = ArrayList<ScreenTreePruner.RawScreenNode>(cc.coerceAtMost(64))
+                // Cap per-scrollable-container budget so tall lists/WebViews never starve sibling bottom bars.
+                val subBudgetLimit = if (hasScrollAction && !includeAll) {
+                    (rawCount[0] + (maxRawNodes / 2).coerceAtLeast(600)).coerceAtMost(maxRawNodes)
+                } else {
+                    maxRawNodes
+                }
+                var visibleCollected = 0
+                val childRect = Rect()
+                for (i in 0 until cc) {
+                    if (rawCount[0] >= subBudgetLimit) break
+                    if (hasScrollAction && !includeAll && visibleCollected >= 80) break
+                    val child = node.getChild(i) ?: continue
+                    if (!includeAll) {
+                        if (!child.isVisibleToUser) continue
+                        if (hasScrollAction) {
+                            child.getBoundsInScreen(childRect)
+                            if (childRect.width() > 0 && childRect.height() > 0 && !Rect.intersects(childRect, screenRect)) {
+                                continue
+                            }
+                        }
+                    }
+                    val converted = convertNodeToRaw(
+                        node = child,
+                        winPkg = winPkg,
+                        policy = policy,
+                        screenRect = screenRect,
+                        includeAll = includeAll,
+                        depth = depth + 1,
+                        ancestors = ancestors,
+                        nodeMap = nodeMap,
+                        seq = seq,
+                        rawCount = rawCount,
+                        webViewHydrated = webViewHydrated,
+                        maxRawNodes = subBudgetLimit,
+                    )
+                    if (converted != null) {
+                        list.add(converted)
+                        visibleCollected++
+                    }
+                }
+                list
+            } else {
+                emptyList()
+            }
+
+            val idHash = ++seq[0]
+            nodeMap[idHash] = node
+            return ScreenTreePruner.RawScreenNode(
+                identityHash = idHash,
+                className = clsName,
+                text = text,
+                contentDesc = desc,
+                hint = hint,
+                stateDesc = stateDesc,
+                viewId = viewId,
+                packageName = node.packageName?.toString().orEmpty().ifBlank { winPkg },
+                bounds = bounds,
+                clickable = hasClickAction,
+                editable = isEditable,
+                scrollable = hasScrollAction,
+                checkable = node.isCheckable,
+                checked = checkedNow,
+                enabled = node.isEnabled,
+                focused = node.isFocused,
+                visibleToUser = node.isVisibleToUser,
+                password = node.isPassword,
+                sensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive,
+                children = children,
+            )
+        } finally {
+            ancestors.remove(node)
+        }
     }
 
     fun captureScreenshot(
@@ -858,7 +996,9 @@ class AatoAccessibilityService : AccessibilityService() {
     ): SurfaceDriver.ElementInfo? {
         val candidates = elements.filter { e ->
             if (exact) {
-                e.text.equals(query, ignoreCase = true) || e.contentDesc.equals(query, ignoreCase = true)
+                e.text.equals(query, ignoreCase = true) ||
+                    e.contentDesc.equals(query, ignoreCase = true) ||
+                    e.text.split(" · ").any { it.trim().equals(query, ignoreCase = true) }
             } else {
                 e.text.contains(query, ignoreCase = true) || e.contentDesc.contains(query, ignoreCase = true)
             }
