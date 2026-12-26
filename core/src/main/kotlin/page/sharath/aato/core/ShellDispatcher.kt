@@ -105,30 +105,7 @@ object PhoneCli {
                             if (matches.isEmpty()) {
                                 SandboxExecutor.ExecResult("(no matching elements for \"$query\")\n")
                             } else {
-                                val out = matches.joinToString("\n") { e ->
-                                    val flagsStr = buildString {
-                                        if (e.clickable) append('C')
-                                        if (e.editable) append('E')
-                                        if (e.scrollable) append('S')
-                                        if (e.checkable) append(if (e.checked) "K+" else "K-")
-                                        if (e.password) append('P')
-                                        if (e.sensitive) append('!')
-                                    }
-                                    val shortCls = e.className.substringAfterLast('.')
-                                    val label = when {
-                                        e.text.isNotBlank() && e.contentDesc.isNotBlank() &&
-                                            !e.contentDesc.equals(e.text, ignoreCase = true) &&
-                                            !e.text.contains(e.contentDesc, ignoreCase = true) -> "${e.text} (${e.contentDesc})"
-                                        e.text.isNotBlank() -> e.text
-                                        e.contentDesc.isNotBlank() -> e.contentDesc
-                                        else -> ""
-                                    }.replace('\n', ' ').take(140)
-                                    val nx = (e.bounds.centerX * 1000) / sw
-                                    val ny = (e.bounds.centerY * 1000) / sh
-                                    val idShort = e.viewId.substringAfterLast('/')
-                                    val idSuffix = if (idShort.isNotBlank()) " #$idShort" else ""
-                                    "${e.ref} [$shortCls:$flagsStr] \"$label\" @($nx,$ny)$idSuffix"
-                                }
+                                val out = matches.joinToString("\n") { e -> e.toCompactLine(sw, sh) }
                                 SandboxExecutor.ExecResult(out + "\n")
                             }
                         }
