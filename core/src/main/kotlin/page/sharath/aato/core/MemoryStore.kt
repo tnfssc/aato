@@ -75,7 +75,7 @@ class MemoryStore(rootDir: Path) {
         Files.createDirectories(root.resolve("ledger"))
         val values = root.resolve("values.md")
         if (!Files.exists(values)) {
-            Files.writeString(values, DEFAULT_VALUES, StandardCharsets.UTF_8)
+            Files.write(values, DEFAULT_VALUES.toByteArray(StandardCharsets.UTF_8))
         }
     }
 
@@ -91,7 +91,7 @@ class MemoryStore(rootDir: Path) {
     fun readText(virtualPath: String): String {
         val p = resolveSafe(virtualPath)
         return if (Files.exists(p) && Files.isRegularFile(p)) {
-            Files.readString(p, StandardCharsets.UTF_8)
+            String(Files.readAllBytes(p), StandardCharsets.UTF_8)
         } else {
             ""
         }
@@ -119,7 +119,7 @@ class MemoryStore(rootDir: Path) {
         if (!Files.exists(p) || !Files.isRegularFile(p)) {
             return "ERROR: File not found: $virtualPath"
         }
-        val existing = Files.readString(p, StandardCharsets.UTF_8)
+        val existing = String(Files.readAllBytes(p), StandardCharsets.UTF_8)
         var occurrences = 0
         var searchFrom = 0
         while (true) {
@@ -242,7 +242,7 @@ class MemoryStore(rootDir: Path) {
     private fun writeAtomic(target: Path, content: String) {
         Files.createDirectories(target.parent)
         val tmp = target.parent.resolve("${target.fileName}.tmp")
-        Files.writeString(tmp, content, StandardCharsets.UTF_8)
+        Files.write(tmp, content.toByteArray(StandardCharsets.UTF_8))
         try {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } catch (_: AtomicMoveNotSupportedException) {

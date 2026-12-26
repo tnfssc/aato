@@ -22,9 +22,10 @@ jobs:
         run: ./gradlew :app:lintDebug
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug
-      - name: Verify APK minSdk (API 31+)
+      - name: Verify APK minSdk and bytecode API 31+ compatibility
         run: |
           AAPT2="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools"/*/aapt2 | sort -V | tail -n 1)"
           BADGING="$("$AAPT2" dump badging app/build/outputs/apk/debug/app-debug.apk)"
           echo "$BADGING" | grep -E "^package:|^(minSdkVersion|sdkVersion):|^targetSdkVersion:|^native-code:" || true
           grep -Eq "^(minSdkVersion|sdkVersion):'31'" <<<"$BADGING" || { echo "Expected minSdk 31 (Android 12+)" >&2; exit 1; }
+          python3 scripts/check_api_compat.py --min-sdk 31 --jar core/build/libs/core.jar --apk app/build/outputs/apk/debug/app-debug.apk

@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.8.1"
-val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_801_999
+val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.8.2"
+val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_802_999
 
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")

@@ -65,9 +65,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: steps.guard.outputs.should_build == 'true'
 
-      - name: Run core unit tests and API 31+ lint
+      - name: Run core unit tests and API 31+ lint + bytecode check
         if: steps.guard.outputs.should_build == 'true'
-        run: ./gradlew :core:test :app:lintDebug
+        run: |
+          ./gradlew :core:test :core:jar :app:lintDebug
+          python3 scripts/check_api_compat.py --min-sdk 31 --jar core/build/libs/core.jar
 
       - name: Resolve monotonic Obtainium-native nightly version
         if: steps.guard.outputs.should_build == 'true'

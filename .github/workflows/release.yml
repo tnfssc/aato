@@ -106,9 +106,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: steps.ver.outputs.should_build == 'true'
 
-      - name: Run core unit tests and API 31+ lint
+      - name: Run core unit tests and API 31+ lint + bytecode check
         if: steps.ver.outputs.should_build == 'true'
-        run: ./gradlew :core:test :app:lintDebug
+        run: |
+          ./gradlew :core:test :core:jar :app:lintDebug
+          python3 scripts/check_api_compat.py --min-sdk 31 --jar core/build/libs/core.jar
 
       - name: Decode release keystore (if configured)
         if: steps.ver.outputs.should_build == 'true'

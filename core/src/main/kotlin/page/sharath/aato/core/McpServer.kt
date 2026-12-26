@@ -1075,8 +1075,8 @@ class McpServer(
             val eq = pair.indexOf('=')
             val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
             val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
-            val key = runCatching { URLDecoder.decode(rawKey, StandardCharsets.UTF_8) }.getOrDefault(rawKey)
-            val value = runCatching { URLDecoder.decode(rawVal, StandardCharsets.UTF_8) }.getOrDefault(rawVal)
+            val key = runCatching { URLDecoder.decode(rawKey, StandardCharsets.UTF_8.name()) }.getOrDefault(rawKey)
+            val value = runCatching { URLDecoder.decode(rawVal, StandardCharsets.UTF_8.name()) }.getOrDefault(rawVal)
             map[key] = value
         }
         return map
