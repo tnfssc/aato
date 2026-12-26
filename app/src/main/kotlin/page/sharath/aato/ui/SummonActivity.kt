@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -111,7 +112,12 @@ class SummonActivity : ComponentActivity() {
             finish()
             return
         }
-        overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -123,7 +129,12 @@ class SummonActivity : ComponentActivity() {
             ""
         }
         val sharedImageUri: Uri? = if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
         } else {
             null
         }
@@ -176,7 +187,12 @@ class SummonActivity : ComponentActivity() {
                         delay(210L)
                         afterExit()
                         finish()
-                        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            overridePendingTransition(0, 0)
+                        }
                     }
                 }
 

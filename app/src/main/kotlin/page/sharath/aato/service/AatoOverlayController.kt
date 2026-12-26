@@ -3322,7 +3322,7 @@ class AatoOverlayController(
             }
             root.addView(panel, panelLp)
 
-            // Frame-synced 1:1 IME animation callback (Android 15+ native)
+            // Frame-synced 1:1 IME animation callback (API 30+ native)
             root.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
                 override fun onPrepare(animation: WindowInsetsAnimation) {
                     if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {

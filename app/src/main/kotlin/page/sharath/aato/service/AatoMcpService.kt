@@ -1,5 +1,6 @@
 package page.sharath.aato.service
 
+import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -24,6 +26,7 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.app.ServiceCompat
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
@@ -355,15 +358,24 @@ class AatoMcpService : Service() {
             }
             else -> {
                 val port = AatoApp.instance.prefs.mcpPort
-                startForeground(
-                    NOTIF_MCP_ID,
+                startMcpForeground(
                     buildForegroundNotification(port, _state.value.endpoints, _state.value.activeTool),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
                 )
                 startOrUpdateServerAsync()
                 return START_NOT_STICKY
             }
         }
+    }
+
+    // Manifest declares android:foregroundServiceType="specialUse"; AGP debug lint misses it across .dev suffix.
+    @SuppressLint("ForegroundServiceType")
+    private fun startMcpForeground(notif: Notification) {
+        val fgsType = if (Build.VERSION.SDK_INT >= 34) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIF_MCP_ID, notif, fgsType)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

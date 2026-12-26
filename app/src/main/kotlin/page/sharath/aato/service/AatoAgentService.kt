@@ -1,5 +1,6 @@
 package page.sharath.aato.service
 
+import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -16,6 +17,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.app.ServiceCompat
 import page.sharath.aato.AatoApp
 import page.sharath.aato.R
 import page.sharath.aato.core.AgentSession
@@ -345,19 +347,45 @@ class AatoAgentService : Service() {
                     this,
                     android.Manifest.permission.RECORD_AUDIO,
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                val wantFgsType = if (hasMicPerm) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                }
-                try {
-                    startForeground(NOTIF_LIVE_ID, notif, wantFgsType)
-                } catch (_: RuntimeException) {
-                    startForeground(NOTIF_LIVE_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                }
+                startAgentForeground(notif, hasMicPerm)
                 runPromptAsync(chatId, prompt, imgB64, imgMime, approveNext, resumingBg, alreadyAppended)
                 return START_NOT_STICKY
             }
+        }
+    }
+
+    // Manifest declares android:foregroundServiceType="specialUse|microphone"; AGP debug lint misses it across .dev suffix.
+    @SuppressLint("ForegroundServiceType")
+    private fun startAgentForeground(notif: Notification, hasMicPerm: Boolean) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val wantFgsType = if (hasMicPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            try {
+                ServiceCompat.startForeground(this, NOTIF_LIVE_ID, notif, wantFgsType)
+            } catch (_: RuntimeException) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_LIVE_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            }
+        } else if (hasMicPerm) {
+            try {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_LIVE_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            } catch (_: RuntimeException) {
+                ServiceCompat.startForeground(this, NOTIF_LIVE_ID, notif, 0)
+            }
+        } else {
+            ServiceCompat.startForeground(this, NOTIF_LIVE_ID, notif, 0)
         }
     }
 

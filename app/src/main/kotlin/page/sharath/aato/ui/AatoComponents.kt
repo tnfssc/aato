@@ -148,7 +148,7 @@ fun Modifier.boneSurface(
 }
 
 /**
- * Hardware-accelerated Android 15+ optical glass blur powered by Haze.
+ * Hardware-accelerated Android 12+ (API 31+) optical glass blur powered by Haze.
  * Renders real RenderEffect backdrop blur with a calibrated Obsidian/Alabaster tint and subtle specular edge.
  */
 fun Modifier.aatoGlassSurface(

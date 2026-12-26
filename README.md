@@ -5,7 +5,7 @@
 <h1 align="center">Aato</h1>
 
 <p align="center">
-  <strong>An open-source, on-device autonomous agent for Android 15+.</strong><br />
+  <strong>An open-source, on-device autonomous agent for Android 12+.</strong><br />
   Bring your own LLM key. Navigate apps, read opt-in phone context, run Unix pipelines over local memory, and stay in control.
 </p>
 
@@ -22,7 +22,7 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-F4F4F7?style=flat-square&labelColor=15151A" alt="MIT License" />
   </a>
-  <img src="https://img.shields.io/badge/Android-15%2B%20(API%2035%2B)-34D399?style=flat-square&labelColor=15151A" alt="Android 15+" />
+  <img src="https://img.shields.io/badge/Android-12%2B%20(API%2031%2B)-34D399?style=flat-square&labelColor=15151A" alt="Android 12+" />
 </p>
 
 <p align="center">
@@ -72,7 +72,7 @@ Tap **Copy MCP JSON** inside Aato for instant setup over **Tailscale**, **Wi-Fi 
 
 ## Install
 
-Requires **Android 15+ (API 35+)**.
+Requires **Android 12+ (API 31+)** (including HarmonyOS 4.x).
 
 ### Option 1 — GitHub Releases (Direct APK)
 Download the latest signed APK from [**Releases**](https://github.com/tnfssc/aato/releases/latest) and install it.
@@ -110,7 +110,7 @@ aato/
 ├── core/   # Pure JVM Kotlin — zero Android imports (<2s unit tests)
 │           # AgentSession, SseStreamClient, ProviderClient (4 protocols / 7 providers),
 │           # SurfaceDriver, ShellDispatcher, MemoryStore, RoutineEngine, PolicyGuard
-├── app/    # Android 15+ Jetpack Compose + native TYPE_ACCESSIBILITY_OVERLAY surfaces
+├── app/    # Android 12+ Jetpack Compose + native TYPE_ACCESSIBILITY_OVERLAY surfaces
 │           # AatoAccessibilityService, AatoNotificationListener, AatoAgentService,
 │           # AatoOverlayController, ActionTelemetryOverlay, AatoVoiceController
 └── scripts/# Build, SemVer/Obtainium versioning, and live Android 16 verification suite

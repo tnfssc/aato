@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.8.0"
-val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_800_999
+val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.8.1"
+val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_801_999
 
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
@@ -27,7 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "page.sharath.aato"
-        minSdk = 35
+        minSdk = 31
         targetSdk = 36
         versionCode = aatoVersionCode
         versionName = aatoVersionName
@@ -82,6 +82,11 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    lint {
+        error += setOf("NewApi", "InlinedApi")
+        abortOnError = true
+    }
 }
 
 kotlin {
@@ -104,7 +109,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3:1.4.0")
 
-    // Optical glass blur (Android 15+ RenderEffect) + G2 continuous squircle geometry
+    // Optical glass blur (Android 12+ / API 31+ RenderEffect) + G2 continuous squircle geometry
     implementation("dev.chrisbanes.haze:haze:1.7.2")
     implementation("dev.chrisbanes.haze:haze-materials:1.7.2")
     implementation("io.github.kyant0:capsule:2.1.3")

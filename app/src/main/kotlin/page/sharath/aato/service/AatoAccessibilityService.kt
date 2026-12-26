@@ -30,6 +30,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,7 +129,7 @@ class AatoAccessibilityService : AccessibilityService() {
             addAction(Intent.ACTION_USER_UNLOCKED)
         }
         runCatching {
-            registerReceiver(screenLockReceiver, lockFilter, RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(this, screenLockReceiver, lockFilter, ContextCompat.RECEIVER_EXPORTED)
             lockReceiverRegistered = true
         }
         overlay.setOnLockscreen(AatoControlManager.isDeviceLocked(this))
@@ -427,7 +428,7 @@ class AatoAccessibilityService : AccessibilityService() {
                 if (clipped.width() < 4 || clipped.height() < 4) continue
 
                 val isPwd = node.isPassword
-                val isSensitive = node.isAccessibilityDataSensitive
+                val isSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
                 val rawText = node.text?.toString()?.trim().orEmpty()
                 val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
                 val hint = node.hintText?.toString()?.trim().orEmpty()
@@ -972,8 +973,10 @@ class AatoAccessibilityService : AccessibilityService() {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val prior = cm.primaryClip
                     val clip = ClipData.newPlainText("aato", text).apply {
-                        description.extras = PersistableBundle().apply {
-                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
                         }
                     }
                     cm.setPrimaryClip(clip)

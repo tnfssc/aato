@@ -2,7 +2,7 @@
 
 ## What Aato is
 
-A standalone, open-source, on-device Android autonomous agent (`page.sharath.aato`, Android 15+ / API 35+, ARM64).
+A standalone, open-source, on-device Android autonomous agent (`page.sharath.aato`, Android 12+ / API 31+, ARM64).
 Bring your own LLM key (OpenCode or OpenRouter) and let a persistent OpenClaw-style personal agent navigate your apps,
 read opt-in local data (Notification Ledger, Calendar, Contacts, SMS), run Unix shell pipelines over `/memory/`,
 and ping you only when something matters (`notify`) or needs approval (`ask`).
@@ -13,7 +13,7 @@ Open source (MIT). Zero telemetry. Distributed via GitHub Releases + Obtainium.
 
 - `:core` — pure JVM Kotlin, **zero Android imports**. Runs unit tests in `<2s` (`./gradlew :core:test`).
   Owns `SurfaceDriver`, `AgentSession`, `ProviderClient`, `MemoryStore`, `PolicyGuard`, and `ShellDispatcher`.
-- `:app` — Android 15+ (minSdk 35, targetSdk 36) Jetpack Compose UI + lightweight native Views for
+- `:app` — Android 12+ (minSdk 31, targetSdk 36) Jetpack Compose UI + lightweight native Views for
   `TYPE_ACCESSIBILITY_OVERLAY`.
   - Tier 1 (v0.1): `AatoAccessibilityService` on Display 0 + `AatoNotificationListener` + Calendar/Contacts/SMS + native `/system/bin/sh` (`toybox`) sandbox.
   - Tier 2 (v0.2): Optional Shizuku `VirtualDisplay` background execution + Android 16 `AppFunctions` + stealth on-demand Accessibility toggle.

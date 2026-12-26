@@ -106,9 +106,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: steps.ver.outputs.should_build == 'true'
 
-      - name: Run core unit tests
+      - name: Run core unit tests and API 31+ lint
         if: steps.ver.outputs.should_build == 'true'
-        run: ./gradlew :core:test
+        run: ./gradlew :core:test :app:lintDebug
 
       - name: Decode release keystore (if configured)
         if: steps.ver.outputs.should_build == 'true'
@@ -135,6 +135,11 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/aato-v${{ steps.ver.outputs.version_name }}.apk"
           cp app/build/outputs/apk/release/app-release.apk "dist/aato-arm64-v8a.apk"
+          AAPT2="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools"/*/aapt2 | sort -V | tail -n 1)"
+          BADGING="$("$AAPT2" dump badging "dist/aato-arm64-v8a.apk")"
+          echo "$BADGING" | grep -E "^package:|^(minSdkVersion|sdkVersion):|^targetSdkVersion:|^native-code:" || true
+          grep -Eq "^(minSdkVersion|sdkVersion):'31'" <<<"$BADGING" || { echo "Expected minSdk 31 (Android 12+)" >&2; exit 1; }
+          grep -q "arm64-v8a" <<<"$BADGING" || { echo "Missing arm64-v8a ABI" >&2; exit 1; }
           (cd dist && sha256sum "aato-v${{ steps.ver.outputs.version_name }}.apk" "aato-arm64-v8a.apk" > SHA256SUMS.txt)
 
       - name: Publish or attach APKs to GitHub Release

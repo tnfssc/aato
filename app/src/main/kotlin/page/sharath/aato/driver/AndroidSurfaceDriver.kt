@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
@@ -122,8 +123,10 @@ class AndroidSurfaceDriver(
             runCatching {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val clip = ClipData.newPlainText("aato", text).apply {
-                    description.extras = PersistableBundle().apply {
-                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
                     }
                 }
                 cm.setPrimaryClip(clip)
@@ -147,7 +150,11 @@ class AndroidSurfaceDriver(
             "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "display" -> Settings.ACTION_DISPLAY_SETTINGS
-            "notif", "notifications" -> Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
+            "notif", "notifications" -> if (Build.VERSION.SDK_INT >= 33) {
+                Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
+            } else {
+                Settings.ACTION_SETTINGS
+            }
             "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
             "accessibility", "a11y" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "app", "apps" -> Settings.ACTION_APPLICATION_SETTINGS

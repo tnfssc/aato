@@ -3,6 +3,7 @@ package page.sharath.aato.service
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.service.notification.NotificationListenerService
@@ -121,7 +122,12 @@ class AatoNotificationListener : NotificationListenerService() {
 
     private fun extractMessagingLines(extras: Bundle): String {
         val rawMsgs = runCatching {
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
+            if (Build.VERSION.SDK_INT >= 33) {
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            }
         }.getOrNull() ?: return ""
         val messages = runCatching {
             Notification.MessagingStyle.Message.getMessagesFromBundleArray(rawMsgs)
