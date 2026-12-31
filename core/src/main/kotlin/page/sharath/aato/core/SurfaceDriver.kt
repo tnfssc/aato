@@ -110,6 +110,7 @@ interface SurfaceDriver {
         val rawNodeCount: Int,
         val blockedByPolicy: Boolean = false,
         val policyNotice: String? = null,
+        val droppedByBudget: Int = 0,
     ) {
         fun toCompactText(): String {
             if (blockedByPolicy) {
@@ -129,6 +130,9 @@ interface SurfaceDriver {
                 for (e in elements) {
                     sb.append(e.toCompactLine(sw, sh)).append('\n')
                 }
+                if (droppedByBudget > 0) {
+                    sb.append("(... +$droppedByBudget more elements pruned by budget; run `phone snap --all` or `phone find <q>`)\n")
+                }
             }
             sb.append("</untrusted_screen_data>")
             return sb.toString()
@@ -136,9 +140,10 @@ interface SurfaceDriver {
 
         /**
          * Compact, bounded `<untrusted_screen_data>` legend for Turn-1 bootstrap and
-         * `phone screenshot` pairing so vision/initial turns never bloat context tokens.
+         * `phone screenshot` pairing so vision/initial turns never bloat context tokens,
+         * while preserving dense grids (e.g. 64-square boards + toolbars) without silent truncation.
          */
-        fun toCompactLegend(maxElements: Int = 50, maxChars: Int = 3_500): String {
+        fun toCompactLegend(maxElements: Int = 96, maxChars: Int = 5_500): String {
             if (blockedByPolicy) {
                 return "[BLOCKED_BY_POLICY] ${policyNotice ?: "Access to ${state.packageName} is restricted."}"
             }
@@ -161,9 +166,13 @@ interface SurfaceDriver {
                     sb.append(line).append('\n')
                     written++
                 }
-                val omitted = elements.size - written
-                if (omitted > 0) {
-                    sb.append("(... +$omitted more elements; run `phone snap --all` or `phone find <q>`)\n")
+                val legendOmitted = elements.size - written
+                val budgetOmitted = droppedByBudget.coerceAtLeast(0)
+                if (legendOmitted > 0) {
+                    val totalOmitted = legendOmitted + budgetOmitted
+                    sb.append("(... +$totalOmitted more elements; run `phone snap --all` or `phone find <q>`)\n")
+                } else if (budgetOmitted > 0) {
+                    sb.append("(... +$budgetOmitted more elements pruned by budget; run `phone snap --all` or `phone find <q>`)\n")
                 }
             }
             sb.append("</untrusted_screen_data>")

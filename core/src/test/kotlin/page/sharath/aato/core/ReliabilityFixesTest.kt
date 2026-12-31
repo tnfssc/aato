@@ -156,6 +156,20 @@ class ReliabilityFixesTest {
 
         // Normal screen without interruption -> allowed to continue.
         assertNull(MidChainGuard.evaluateStepTransition(tapCmd, typeCmd, baseWin, baseWin))
+
+        // Unfocused SystemUI floating overlay (e.g. PiP controls) must NOT classify as blocking system dialog,
+        // so `phone tap @ePip && phone wait 350 && phone tap_text "Close" --snap` completes without abort.
+        assertFalse(MidChainGuard.isBlockingSystemDialog(ScreenTreePruner.WindowKind.SYSTEM, "com.android.systemui", isFocused = false))
+        assertTrue(MidChainGuard.isBlockingSystemDialog(ScreenTreePruner.WindowKind.SYSTEM, "com.android.systemui", isFocused = true))
+        assertTrue(MidChainGuard.isBlockingSystemDialog(ScreenTreePruner.WindowKind.SYSTEM, "com.android.permissioncontroller", isFocused = false))
+        val pipMenuAppeared = baseWin.copy(
+            topWindowPackage = "com.android.systemui",
+            highestNonImeLayer = 25,
+            hasSystemDialog = MidChainGuard.isBlockingSystemDialog(ScreenTreePruner.WindowKind.SYSTEM, "com.android.systemui", isFocused = false),
+            hasHigherLayerPopup = true,
+            windowCount = 2,
+        )
+        assertNull(MidChainGuard.evaluateStepTransition(listOf("phone", "wait", "350"), listOf("phone", "tap_text", "Close", "--snap"), baseWin, pipMenuAppeared))
     }
 
     @Test

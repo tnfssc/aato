@@ -65,6 +65,20 @@ object MidChainGuard {
     private val BLIND_TARGET_SUBCOMMANDS = setOf("tap", "click", "longpress", "type")
 
     /**
+     * Returns true when a system window represents a blocking dialog (permission prompt, crash alert,
+     * focused SystemUI sheet) rather than an unfocused floating SystemUI overlay (e.g. PiP controls).
+     */
+    fun isBlockingSystemDialog(
+        kind: ScreenTreePruner.WindowKind,
+        packageName: String,
+        isFocused: Boolean,
+    ): Boolean {
+        if (kind != ScreenTreePruner.WindowKind.SYSTEM) return false
+        if (packageName == "com.android.systemui" && !isFocused) return false
+        return true
+    }
+
+    /**
      * Returns true when the command is a UI-mutating `phone` step that could trigger a popup or app switch.
      */
     fun shouldCheckAfterStep(tokens: List<String>): Boolean {

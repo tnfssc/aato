@@ -188,13 +188,15 @@ class WindowScreenshotPlannerTest {
         val navBar = WindowSpec(2, WindowType.SYSTEM, 21, 0, RectI(0, 2337, 1080, 2400), "com.android.systemui")
         val notifShade = WindowSpec(3, WindowType.SYSTEM, 25, 0, RectI(0, 0, 1080, 2400), "com.android.systemui")
         val volumePanel = WindowSpec(4, WindowType.SYSTEM, 26, 0, RectI(900, 600, 1060, 1400), "com.android.systemui")
+        val pipMenuCorner = WindowSpec(6, WindowType.SYSTEM, 27, 0, RectI(620, 2110, 1060, 2360), "com.android.systemui")
         val appWin = WindowSpec(5, WindowType.APPLICATION, 1, 0, RectI(0, 0, 1080, 100), "com.example.app")
 
-        assertTrue(WindowScreenshotPlanner.isThinSystemBarChrome(statusBar, displayH))
-        assertTrue(WindowScreenshotPlanner.isThinSystemBarChrome(navBar, displayH))
-        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(notifShade, displayH))
-        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(volumePanel, displayH))
-        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(appWin, displayH))
+        assertTrue(WindowScreenshotPlanner.isThinSystemBarChrome(statusBar, displayW, displayH))
+        assertTrue(WindowScreenshotPlanner.isThinSystemBarChrome(navBar, displayW, displayH))
+        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(notifShade, displayW, displayH))
+        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(volumePanel, displayW, displayH))
+        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(pipMenuCorner, displayW, displayH))
+        assertTrue(!WindowScreenshotPlanner.isThinSystemBarChrome(appWin, displayW, displayH))
     }
 
     @Test

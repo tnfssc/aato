@@ -210,9 +210,10 @@ class AatoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Dynamically toggles runtime `AccessibilityServiceInfo.flags` so high-risk flags like
-     * `FLAG_REQUEST_FILTER_KEY_EVENTS` (Volume-Down kill switch), `FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`,
-     * and `FLAG_REPORT_VIEW_IDS` are ONLY active while an agent run or MCP server is actually running.
+     * Dynamically toggles runtime `AccessibilityServiceInfo` (`flags`, `eventTypes`, `feedbackType`)
+     * so high-risk flags (`FLAG_REQUEST_FILTER_KEY_EVENTS`, `FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`,
+     * `FLAG_REPORT_VIEW_IDS`), content/view cache-invalidation events, and `FEEDBACK_SPOKEN`
+     * (virtual Compose/`ExploreByTouchHelper` nodes) are ONLY active during an agent or MCP run.
      */
     fun setAutomationProfileActive(active: Boolean) {
         automationProfileActive = active
@@ -239,8 +240,26 @@ class AatoAccessibilityService : AccessibilityService() {
                 base
             }
         }
-        if (info.flags != desiredFlags) {
+        val desiredEvents = if (active) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or
+                AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                AccessibilityEvent.TYPE_VIEW_SELECTED
+        } else {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        }
+        val desiredFeedback = if (active) {
+            AccessibilityServiceInfo.FEEDBACK_GENERIC or AccessibilityServiceInfo.FEEDBACK_SPOKEN
+        } else {
+            AccessibilityServiceInfo.FEEDBACK_GENERIC
+        }
+        if (info.flags != desiredFlags || info.eventTypes != desiredEvents || info.feedbackType != desiredFeedback) {
             info.flags = desiredFlags
+            info.eventTypes = desiredEvents
+            info.feedbackType = desiredFeedback
             runCatching { serviceInfo = info }
         }
         syncSoftKeyboardShowMode()
@@ -426,12 +445,21 @@ class AatoAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val eventType = event.eventType
+        // Content/view events are subscribed while active solely to drive Android's native
+        // AccessibilityCache invalidation; return immediately without main-thread Binder IPCs
+        // or resetting StructuralUiSettle's quiet window on animations, clocks, or PiP video.
+        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            return
+        }
         val locked = AatoControlManager.isDeviceLocked(this)
         if (::overlay.isInitialized) {
             overlay.setOnLockscreen(locked)
         }
         if (locked) return
-        when (event.eventType) {
+        when (eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 notifyUiEventChanged(System.currentTimeMillis())
                 val pkg = event.packageName?.toString().orEmpty()
@@ -738,7 +766,7 @@ class AatoAccessibilityService : AccessibilityService() {
                 )
                 continue
             }
-            if (!includeAll && isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
+            if (!includeAll && isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sw, sh)) {
                 continue
             }
 
@@ -801,6 +829,7 @@ class AatoAccessibilityService : AccessibilityService() {
             elements = elements,
             elapsedMs = elapsedMs,
             rawNodeCount = totalRawVisited,
+            droppedByBudget = pruned.stats.droppedByBudget,
         )
         Log.i(
             "AatoPerception",
@@ -814,12 +843,16 @@ class AatoAccessibilityService : AccessibilityService() {
         winPkg: String,
         isFocused: Boolean,
         winBounds: Rect,
+        screenWidth: Int,
         screenHeight: Int,
-    ): Boolean {
-        if (kind != ScreenTreePruner.WindowKind.SYSTEM || winPkg != "com.android.systemui") return false
-        if (isFocused) return false
-        return winBounds.bottom <= screenHeight / 8 || winBounds.top >= (screenHeight * 7) / 8
-    }
+    ): Boolean = ScreenTreePruner.isThinSystemBarChrome(
+        kind = kind,
+        packageName = winPkg,
+        isFocused = isFocused,
+        bounds = SurfaceDriver.Bounds(winBounds.left, winBounds.top, winBounds.right, winBounds.bottom),
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+    )
 
     private fun mapWindowKind(type: Int): ScreenTreePruner.WindowKind = when (type) {
         AccessibilityWindowInfo.TYPE_APPLICATION -> ScreenTreePruner.WindowKind.APPLICATION
@@ -1400,7 +1433,7 @@ class AatoAccessibilityService : AccessibilityService() {
             val spec = compositePlan.windows[i]
             if (item is WindowCaptureOutcome.Captured) {
                 capturedRects.add(spec.bounds)
-            } else if (!WindowScreenshotPlanner.isThinSystemBarChrome(spec, displayH)) {
+            } else if (!WindowScreenshotPlanner.isThinSystemBarChrome(spec, displayW, displayH)) {
                 recycleWindowOutcomes(outcomes)
                 return null
             }
@@ -1873,7 +1906,7 @@ class AatoAccessibilityService : AccessibilityService() {
             val spec = compositePlan.windows[i]
             if (item is WindowCaptureOutcome.Captured) {
                 capturedRects.add(spec.bounds)
-            } else if (!WindowScreenshotPlanner.isThinSystemBarChrome(spec, displayH)) {
+            } else if (!WindowScreenshotPlanner.isThinSystemBarChrome(spec, displayW, displayH)) {
                 val code = (item as? WindowCaptureOutcome.Failed)?.errorCode ?: -99
                 recycleWindowOutcomes(outcomes)
                 Log.d("AatoShot", "mode=display_fallback reason=required_window_failed type=${spec.type} code=$code")
@@ -2239,7 +2272,7 @@ class AatoAccessibilityService : AccessibilityService() {
             val winBounds = Rect()
             win.getBoundsInScreen(winBounds)
             val kind = mapWindowKind(win.type)
-            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sw, sh)) {
                 continue
             }
             if (winTitle.startsWith("Splash Screen ", ignoreCase = true)) {
@@ -2378,7 +2411,7 @@ class AatoAccessibilityService : AccessibilityService() {
      * Lightweight read-only window-layer snapshot for [MidChainGuard] (no overlay suspend).
      */
     fun peekWindowGuardState(): MidChainGuard.WindowGuardState {
-        val (_, sh) = screenSize()
+        val (sw, sh) = screenSize()
         val wins = windows ?: emptyList()
         val relevant = mutableListOf<Triple<AccessibilityWindowInfo, String, ScreenTreePruner.WindowKind>>()
         val winRect = Rect()
@@ -2391,7 +2424,7 @@ class AatoAccessibilityService : AccessibilityService() {
             val winPkg = root.packageName?.toString().orEmpty()
             win.getBoundsInScreen(winRect)
             val kind = mapWindowKind(win.type)
-            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winRect, sh)) {
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winRect, sw, sh)) {
                 continue
             }
             relevant.add(Triple(win, winPkg, kind))
@@ -2406,7 +2439,7 @@ class AatoAccessibilityService : AccessibilityService() {
             ?: ordered.firstOrNull { it.third == ScreenTreePruner.WindowKind.APPLICATION && it.first.isActive }
             ?: ordered.firstOrNull { it.third == ScreenTreePruner.WindowKind.APPLICATION }
         val top = ordered.firstOrNull()
-        val hasSystemDialog = ordered.any { it.third == ScreenTreePruner.WindowKind.SYSTEM }
+        val hasSystemDialog = ordered.any { MidChainGuard.isBlockingSystemDialog(it.third, it.second, it.first.isFocused) }
         val hasHigherLayerPopup = activeApp != null && ordered.any { (w, _, k) ->
             w.id != activeApp.first.id && (w.layer > activeApp.first.layer || k == ScreenTreePruner.WindowKind.SYSTEM)
         }
@@ -2447,7 +2480,7 @@ class AatoAccessibilityService : AccessibilityService() {
             val winBounds = Rect()
             win.getBoundsInScreen(winBounds)
             val kind = mapWindowKind(win.type)
-            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sh)) {
+            if (isThinSystemBarChrome(kind, winPkg, win.isFocused, winBounds, sw, sh)) {
                 continue
             }
             val ancestors = HashSet<AccessibilityNodeInfo>()
