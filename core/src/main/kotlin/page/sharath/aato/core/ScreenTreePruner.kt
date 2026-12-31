@@ -13,7 +13,7 @@ import java.util.Locale
  */
 object ScreenTreePruner {
     const val MAX_DEPTH = 128
-    const val DEFAULT_MAX_INTERACTIVE = 72
+    const val DEFAULT_MAX_INTERACTIVE = 96
     const val DEFAULT_MAX_CONTEXT = 24
     const val INCLUDE_ALL_CAP = 400
     const val NORMALIZED_SCALE = 1000
@@ -156,8 +156,9 @@ object ScreenTreePruner {
             }
             if (win.root == null) continue
             if (!includeAll && win.kind == WindowKind.SYSTEM && win.packageName == "com.android.systemui") {
-                // Skip unfocused edge status/navigation bars, keep focused SystemUI popups & notification shade.
-                if (!win.isFocused && (win.bounds.bottom <= sh / 8 || win.bounds.top >= (sh * 7) / 8)) continue
+                // Skip unfocused full-width edge status/navigation bars; keep focused popups & floating overlays (e.g. PiP menu).
+                val isFullWidthBar = win.bounds.width >= (sw * 4) / 5
+                if (!win.isFocused && isFullWidthBar && (win.bounds.bottom <= sh / 8 || win.bounds.top >= (sh * 7) / 8)) continue
             }
             survivingWindows.add(win)
         }

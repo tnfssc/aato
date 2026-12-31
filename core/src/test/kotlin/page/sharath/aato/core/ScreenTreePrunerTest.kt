@@ -450,4 +450,126 @@ class ScreenTreePrunerTest {
         )
         return listOf(appWin, imeWin)
     }
+
+    @Test
+    fun dense64SquareBoardAndToolbarsRetainAllSquaresAndSurfaceBudgetDrops() {
+        val topBar = listOf(
+            ScreenTreePruner.RawScreenNode(nextId(), "android.view.View", contentDesc = "Back", bounds = SurfaceDriver.Bounds(0, 148, 127, 274), clickable = true),
+            ScreenTreePruner.RawScreenNode(nextId(), "android.view.View", contentDesc = "Settings", bounds = SurfaceDriver.Bounds(955, 148, 1080, 274), clickable = true),
+        )
+        val moveBar = (1..6).map { i ->
+            ScreenTreePruner.RawScreenNode(nextId(), "android.view.View", text = "m$i", bounds = SurfaceDriver.Bounds(i * 120, 2040, i * 120 + 100, 2160), clickable = true)
+        }
+        val bottomBar = listOf("Options", "Resign", "Hint", "Undo").mapIndexed { idx, label ->
+            ScreenTreePruner.RawScreenNode(nextId(), "android.view.View", text = label, bounds = SurfaceDriver.Bounds(idx * 270, 2190, (idx + 1) * 270, 2337), clickable = true)
+        }
+        val files = "abcdefgh"
+        val squares = mutableListOf<ScreenTreePruner.RawScreenNode>()
+        for (rank in 8 downTo 1) {
+            val row = 8 - rank
+            val top = 770 + row * 135
+            for (fIdx in 0 until 8) {
+                val left = fIdx * 135
+                val sq = "${files[fIdx]}$rank"
+                val desc = when (rank) {
+                    1 -> "White Piece on $sq"
+                    8 -> "Black Piece on $sq"
+                    else -> "$sq, empty"
+                }
+                squares.add(
+                    ScreenTreePruner.RawScreenNode(
+                        identityHash = nextId(),
+                        className = "android.view.View",
+                        contentDesc = desc,
+                        bounds = SurfaceDriver.Bounds(left, top, left + 135, top + 135),
+                        clickable = true,
+                    ),
+                )
+            }
+        }
+        val win = ScreenTreePruner.RawWindow(
+            windowId = 1,
+            packageName = "com.chess",
+            kind = ScreenTreePruner.WindowKind.APPLICATION,
+            layer = 10,
+            isActive = true,
+            isFocused = true,
+            root = ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.FrameLayout",
+                bounds = SurfaceDriver.Bounds(0, 0, 1080, 2400),
+                children = topBar + squares + moveBar + bottomBar,
+            ),
+        )
+        val pruned = ScreenTreePruner.prune(listOf(win), 1080, 2400)
+        assertEquals(0, pruned.stats.droppedByBudget)
+        assertTrue(pruned.elements.any { it.element.contentDesc == "White Piece on e1" })
+        assertTrue(pruned.elements.any { it.element.contentDesc == "White Piece on h1" })
+
+        val snap = SurfaceDriver.Snapshot(
+            state = SurfaceDriver.SurfaceState("com.chess", "", "Chess", 0, 1080, 2400, false),
+            elements = pruned.elements.map { it.element },
+            elapsedMs = 8.1,
+            rawNodeCount = pruned.stats.rawNodesVisited,
+            droppedByBudget = pruned.stats.droppedByBudget,
+        )
+        val legend = snap.toCompactLegend()
+        assertTrue("Full 8x8 board legend must preserve Rank 1 squares", legend.contains("White Piece on h1"))
+        assertFalse("76-element board should not truncate in legend", legend.contains("more elements"))
+
+        val truncatedSnap = snap.copy(droppedByBudget = 5)
+        assertTrue(truncatedSnap.toCompactText().contains("+5 more elements"))
+    }
+
+    @Test
+    fun preservesNarrowBottomCornerSystemUiPipMenuWhileSkippingFullWidthNavBar() {
+        val launcherWin = ScreenTreePruner.RawWindow(
+            windowId = 1,
+            packageName = "com.google.android.apps.nexuslauncher",
+            kind = ScreenTreePruner.WindowKind.APPLICATION,
+            layer = 5,
+            isActive = true,
+            isFocused = true,
+            root = ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.TextView",
+                text = "YouTube",
+                bounds = SurfaceDriver.Bounds(40, 400, 240, 600),
+                clickable = true,
+            ),
+        )
+        val navBarWin = ScreenTreePruner.RawWindow(
+            windowId = 2,
+            packageName = "com.android.systemui",
+            kind = ScreenTreePruner.WindowKind.SYSTEM,
+            layer = 20,
+            isFocused = false,
+            bounds = SurfaceDriver.Bounds(0, 2280, 1080, 2400),
+            root = ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.ImageView",
+                contentDesc = "Navigation Bar",
+                bounds = SurfaceDriver.Bounds(0, 2280, 1080, 2400),
+                clickable = true,
+            ),
+        )
+        val pipMenuWin = ScreenTreePruner.RawWindow(
+            windowId = 3,
+            packageName = "com.android.systemui",
+            kind = ScreenTreePruner.WindowKind.SYSTEM,
+            layer = 25,
+            isFocused = false,
+            bounds = SurfaceDriver.Bounds(620, 2110, 1060, 2360),
+            root = ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.ImageView",
+                contentDesc = "Close",
+                bounds = SurfaceDriver.Bounds(980, 2120, 1050, 2190),
+                clickable = true,
+            ),
+        )
+        val pruned = ScreenTreePruner.prune(listOf(launcherWin, navBarWin, pipMenuWin), 1080, 2400)
+        assertTrue("Floating PiP Close control must survive SystemUI bar filter", pruned.elements.any { it.element.contentDesc == "Close" })
+        assertFalse("Full-width bottom navigation bar should still be skipped", pruned.elements.any { it.element.contentDesc == "Navigation Bar" })
+    }
 }

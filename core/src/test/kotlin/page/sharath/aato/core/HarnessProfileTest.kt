@@ -102,13 +102,13 @@ class HarnessProfileTest {
     fun screenDiffTrackerMatchesCompactTextAndTruncatedLegendWithoutFalseDiffsOrLoops() {
         val tracker = ScreenDiffTracker()
         val state = SurfaceDriver.SurfaceState("com.demo.app", ".Main", "Demo", 0, 1080, 2400, false)
-        // Build 60 elements so toCompactLegend() truncates at 50 while toCompactText() emits all 60 + elapsedMs
-        val manyElements = (1..60).map { i ->
+        // Build 105 elements so toCompactLegend() truncates at 96 while toCompactText() emits all 105 + elapsedMs
+        val manyElements = (1..105).map { i ->
             SurfaceDriver.ElementInfo(
                 ref = "@e$i",
                 className = "android.widget.Button",
                 text = "Item $i",
-                bounds = SurfaceDriver.Bounds(100, i * 35, 900, i * 35 + 30),
+                bounds = SurfaceDriver.Bounds(100, i * 20, 900, i * 20 + 18),
                 clickable = true,
             )
         }
@@ -122,7 +122,7 @@ class HarnessProfileTest {
         val legendText = snapObj.toCompactLegend()
         assertTrue("Expected legend truncation marker", legendText.contains("more elements"))
 
-        // Mixing full `phone snap` (with elapsedMs, 60 items) and `phone tap && phone screenshot` (legend, 50 items)
+        // Mixing full `phone snap` (with elapsedMs, 105 items) and `phone tap && phone screenshot` (legend, 96 items)
         // on the EXACT same screen must detect NO CHANGE and never emit a fake diff or navigation loop.
         assertEquals("", tracker.observeShOutput("phone snap", fullText))
         val miss = tracker.observeShOutput(

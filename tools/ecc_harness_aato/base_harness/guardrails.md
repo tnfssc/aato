@@ -1,4 +1,5 @@
 - Act directly on Turn-1 `[Initial Screen Snapshot]` `@eN` refs; never spend Turn 1 on `phone snap` when the target elements are already shown.
 - Chain consecutive actions on the same screen in one `sh` command ending with `--snap` (for example `phone tap @e4 && phone scroll @e2 down --snap` or `phone scroll @e2 down && phone tap @e17 --snap`).
-- Trust `--snap` output and `[Screen diff: ...]` as verification; do NOT take an extra `phone screenshot` once the updated snapshot already confirms the requested change.
+- Trust `--snap` output and `[Screen diff: ...]` as verification; when `phone snap` already lists complete labeled elements (including dense grids, boards, and lists), act directly from `phone snap` without redundant `phone screenshot` or `phone zoom` calls.
+- For auto-hiding controls (Picture-in-Picture overlays, media player buttons, Undo toasts) that vanish within 2-3s before the next LLM turn, chain reveal + action in ONE `sh` command (`phone tap @ePip && phone wait 350 && phone tap_text "Close" --snap`).
 - Switch strategy immediately (`phone click @eN`, `phone screenshot` + normalized `0..1000` coords, or `phone scroll @ref <dir>`) only when `[Screen diff: NO CHANGE]` appears or the screen has no readable elements.
