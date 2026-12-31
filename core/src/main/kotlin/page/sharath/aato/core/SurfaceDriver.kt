@@ -131,7 +131,7 @@ interface SurfaceDriver {
                     sb.append(e.toCompactLine(sw, sh)).append('\n')
                 }
                 if (droppedByBudget > 0) {
-                    sb.append("(... +$droppedByBudget more elements; run `phone snap --all` or `phone find <q>`)\n")
+                    sb.append("(... +$droppedByBudget more elements pruned by budget; run `phone snap --all` or `phone find <q>`)\n")
                 }
             }
             sb.append("</untrusted_screen_data>")
@@ -166,9 +166,13 @@ interface SurfaceDriver {
                     sb.append(line).append('\n')
                     written++
                 }
-                val omitted = elements.size - written
-                if (omitted > 0) {
-                    sb.append("(... +$omitted more elements; run `phone snap --all` or `phone find <q>`)\n")
+                val legendOmitted = elements.size - written
+                val budgetOmitted = droppedByBudget.coerceAtLeast(0)
+                if (legendOmitted > 0) {
+                    val totalOmitted = legendOmitted + budgetOmitted
+                    sb.append("(... +$totalOmitted more elements; run `phone snap --all` or `phone find <q>`)\n")
+                } else if (budgetOmitted > 0) {
+                    sb.append("(... +$budgetOmitted more elements pruned by budget; run `phone snap --all` or `phone find <q>`)\n")
                 }
             }
             sb.append("</untrusted_screen_data>")

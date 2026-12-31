@@ -518,7 +518,47 @@ class ScreenTreePrunerTest {
         assertFalse("76-element board should not truncate in legend", legend.contains("more elements"))
 
         val truncatedSnap = snap.copy(droppedByBudget = 5)
-        assertTrue(truncatedSnap.toCompactText().contains("+5 more elements"))
+        assertTrue(truncatedSnap.toCompactText().contains("+5 more elements pruned by budget"))
+        assertTrue(truncatedSnap.toCompactLegend().contains("+5 more elements pruned by budget"))
+        assertTrue(truncatedSnap.toCompactLegend(maxElements = 50).contains("+31 more elements;"))
+
+        // End-to-end prune over >96 interactive nodes (105 nodes) must report droppedByBudget = 9
+        val dense105 = (1..105).map { i ->
+            ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.Button",
+                text = "Cell $i",
+                bounds = SurfaceDriver.Bounds((i % 5) * 200, 300 + (i / 5) * 80, (i % 5) * 200 + 180, 370 + (i / 5) * 80),
+                clickable = true,
+            )
+        }
+        val denseWin = ScreenTreePruner.RawWindow(
+            windowId = 9,
+            packageName = "com.demo.grid",
+            kind = ScreenTreePruner.WindowKind.APPLICATION,
+            layer = 10,
+            isActive = true,
+            isFocused = true,
+            root = ScreenTreePruner.RawScreenNode(
+                identityHash = nextId(),
+                className = "android.widget.FrameLayout",
+                bounds = SurfaceDriver.Bounds(0, 0, 1080, 2400),
+                children = dense105,
+            ),
+        )
+        val densePruned = ScreenTreePruner.prune(listOf(denseWin), 1080, 2400)
+        assertEquals(96, densePruned.stats.keptInteractive)
+        assertEquals(9, densePruned.stats.droppedByBudget)
+        val denseSnap = SurfaceDriver.Snapshot(
+            state = SurfaceDriver.SurfaceState("com.demo.grid", "", "Grid", 0, 1080, 2400, false),
+            elements = densePruned.elements.map { it.element },
+            elapsedMs = 6.2,
+            rawNodeCount = densePruned.stats.rawNodesVisited,
+            droppedByBudget = densePruned.stats.droppedByBudget,
+        )
+        assertTrue(denseSnap.toCompactText().contains("+9 more elements pruned by budget"))
+        assertTrue(denseSnap.toCompactLegend().contains("+9 more elements pruned by budget"))
+        assertTrue(denseSnap.toCompactLegend(maxElements = 50).contains("+55 more elements;"))
     }
 
     @Test

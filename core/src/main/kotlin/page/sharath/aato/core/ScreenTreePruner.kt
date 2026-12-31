@@ -9,7 +9,7 @@ import java.util.Locale
  * - Z-ordered multi-window selection (skipping IME/overlay/status-bar noise, keeping dialogs & popups on top)
  * - Cycle & depth safety guards
  * - Clickable-card child label merging (collapsing repeated nested TextViews into one concise element)
- * - Priority-budgeted pruning (72 interactive + 24 context) with top/bottom bar protection so bottom buttons are never starved
+ * - Priority-budgeted pruning (96 interactive + 24 context) with top/bottom bar protection so bottom buttons are never starved
  */
 object ScreenTreePruner {
     const val MAX_DEPTH = 128
@@ -155,10 +155,8 @@ object ScreenTreePruner {
                 continue
             }
             if (win.root == null) continue
-            if (!includeAll && win.kind == WindowKind.SYSTEM && win.packageName == "com.android.systemui") {
-                // Skip unfocused full-width edge status/navigation bars; keep focused popups & floating overlays (e.g. PiP menu).
-                val isFullWidthBar = win.bounds.width >= (sw * 4) / 5
-                if (!win.isFocused && isFullWidthBar && (win.bounds.bottom <= sh / 8 || win.bounds.top >= (sh * 7) / 8)) continue
+            if (!includeAll && isThinSystemBarChrome(win.kind, win.packageName, win.isFocused, win.bounds, sw, sh)) {
+                continue
             }
             survivingWindows.add(win)
         }
@@ -519,6 +517,24 @@ object ScreenTreePruner {
             idx = haystack.indexOf(needle, idx + 1)
         }
         return false
+    }
+
+    /**
+     * Returns true only for unfocused full-width SystemUI status/navigation bars along the top or
+     * bottom display edge; preserves focused SystemUI popups and narrow floating overlays (e.g. PiP menus).
+     */
+    fun isThinSystemBarChrome(
+        kind: WindowKind,
+        packageName: String,
+        isFocused: Boolean,
+        bounds: SurfaceDriver.Bounds,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): Boolean {
+        if (kind != WindowKind.SYSTEM || packageName != "com.android.systemui") return false
+        if (isFocused || screenWidth <= 0 || screenHeight <= 0) return false
+        val isFullWidthBar = bounds.width >= (screenWidth * 4) / 5
+        return isFullWidthBar && (bounds.bottom <= screenHeight / 8 || bounds.top >= (screenHeight * 7) / 8)
     }
 
     private fun isImeWindow(win: RawWindow): Boolean {

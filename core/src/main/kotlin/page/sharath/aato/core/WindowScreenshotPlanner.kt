@@ -197,10 +197,28 @@ object WindowScreenshotPlanner {
         return RectI(b.left, b.top, b.left + bufferWidth, b.top + bufferHeight)
     }
 
-    fun isThinSystemBarChrome(window: WindowSpec, displayHeight: Int): Boolean {
-        if (window.type != WindowType.SYSTEM || displayHeight <= 0) return false
+    fun isThinSystemBarChrome(
+        window: WindowSpec,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): Boolean {
+        val kind = when (window.type) {
+            WindowType.SYSTEM -> ScreenTreePruner.WindowKind.SYSTEM
+            WindowType.APPLICATION -> ScreenTreePruner.WindowKind.APPLICATION
+            WindowType.INPUT_METHOD -> ScreenTreePruner.WindowKind.INPUT_METHOD
+            WindowType.ACCESSIBILITY_OVERLAY -> ScreenTreePruner.WindowKind.ACCESSIBILITY_OVERLAY
+            WindowType.SPLIT_SCREEN_DIVIDER -> ScreenTreePruner.WindowKind.SPLIT_SCREEN_DIVIDER
+            WindowType.OTHER -> ScreenTreePruner.WindowKind.OTHER
+        }
         val b = window.bounds
-        return b.bottom <= displayHeight / 8 || b.top >= (displayHeight * 7) / 8
+        return ScreenTreePruner.isThinSystemBarChrome(
+            kind = kind,
+            packageName = window.packageName,
+            isFocused = false,
+            bounds = SurfaceDriver.Bounds(b.left, b.top, b.right, b.bottom),
+            screenWidth = displayWidth,
+            screenHeight = displayHeight,
+        )
     }
 
     fun mapToTargetRect(

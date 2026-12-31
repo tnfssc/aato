@@ -132,6 +132,45 @@ class HarnessProfileTest {
         assertTrue("Expected NO CHANGE across snap -> screenshot on identical screen, got: $miss", miss.contains("NO CHANGE"))
         assertFalse("Must not emit false Navigation loop across snap -> screenshot", miss.contains("Navigation loop"))
 
+        // Two full `phone snap` calls where one has droppedByBudget > 0 and element count changes
+        // MUST emit a real Screen diff (never false NO CHANGE from prefix matching).
+        val budgetTracker = ScreenDiffTracker()
+        val snap96WithDrops = SurfaceDriver.Snapshot(
+            state = state,
+            elements = manyElements.take(96),
+            elapsedMs = 8.1,
+            rawNodeCount = 101,
+            droppedByBudget = 5,
+        )
+        val snap60Collapsed = SurfaceDriver.Snapshot(
+            state = state,
+            elements = manyElements.take(60),
+            elapsedMs = 6.5,
+            rawNodeCount = 60,
+            droppedByBudget = 0,
+        )
+        assertEquals("", budgetTracker.observeShOutput("phone snap", snap96WithDrops.toCompactText()))
+        val collapseDiff = budgetTracker.observeShOutput(
+            "phone tap @e1 --snap",
+            "Tapped @e1\n\n${snap60Collapsed.toCompactText()}",
+        )
+        assertTrue("Collapsing 96(+5 budget) -> 60 must report diff, got: $collapseDiff", collapseDiff.contains("+0/-36"))
+        assertFalse("Must not falsely report NO CHANGE on collapse", collapseDiff.contains("NO CHANGE"))
+
+        val expandDiff = budgetTracker.observeShOutput(
+            "phone tap @e2 --snap",
+            "Tapped @e2\n\n${snap96WithDrops.toCompactText()}",
+        )
+        assertTrue("Expanding 60 -> 96(+5 budget) must report diff, got: $expandDiff", expandDiff.contains("+36/-0"))
+        assertFalse("Must not falsely report NO CHANGE on expand", expandDiff.contains("NO CHANGE"))
+
+        // Full `phone snap` with droppedByBudget=5 <-> truncated screenshot legend on the same screen still detects NO CHANGE.
+        val budgetLegendMiss = budgetTracker.observeShOutput(
+            "phone tap 500 500 && phone screenshot",
+            "Tapped (500,500)\nScreenshot captured (540x1200).\n\n${snap96WithDrops.toCompactLegend(maxElements = 50)}",
+        )
+        assertTrue("Expected NO CHANGE across budget-dropped snap -> truncated legend, got: $budgetLegendMiss", budgetLegendMiss.contains("NO CHANGE"))
+
         // MID_CHAIN_ABORT updates baseline to popup without falsely firing NO CHANGE
         val popupScreen = SurfaceDriver.Snapshot(
             state = SurfaceDriver.SurfaceState("com.android.systemui", ".Dialog", "System UI", 0, 1080, 2400, false),
