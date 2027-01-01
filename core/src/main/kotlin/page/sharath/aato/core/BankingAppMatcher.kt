@@ -67,6 +67,9 @@ object BankingAppMatcher {
         "com.dreamplug.androidapp", // CRED
         "com.mobikwik_new",
         "com.freecharge.android",
+        "com.naviapp", // Navi UPI
+        "money.super.payments", // super.money UPI
+        "com.bharatpe.app",
         "com.nextbillion.groww",
         "com.zerodha.kite3",
         "com.zerodha.coin",
@@ -304,6 +307,44 @@ object BankingAppMatcher {
             }
         }
         return false
+    }
+
+    /**
+     * Google Pay India (`com.google.android.apps.nbu.paisa.user`) and strict NPCI UPI apps that
+     * run Play Services / DroidGuard Accessibility attestation during payments (GPay v356+ latches
+     * an unsafe verdict until reboot or `am force-stop com.google.android.gms`).
+     *
+     * Auto-pausing Aato immediately when these apps open while idle protects payments out of the
+     * box even before the user configures On-Demand Mode, unless the user explicitly excluded the
+     * app in Protected Apps.
+     */
+    const val GPAY_INDIA_PACKAGE = "com.google.android.apps.nbu.paisa.user"
+
+    val STRICT_UPI_LATCH_PACKAGES: Set<String> = setOf(
+        GPAY_INDIA_PACKAGE,
+        "com.phonepe.app",
+        "net.one97.paytm",
+        "in.org.npci.upiapp",
+        "com.dreamplug.androidapp",
+        "com.mobikwik_new",
+        "com.freecharge.android",
+        "com.naviapp",
+        "money.super.payments",
+        "com.bharatpe.app",
+        "com.payzapp",
+        "com.jupiter.money",
+        "com.epifi.paisa",
+        "com.slice",
+    )
+
+    fun isStrictLatchApp(
+        packageName: String,
+        excluded: Set<String> = emptySet(),
+    ): Boolean {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        if (pkg.isEmpty()) return false
+        if (excluded.any { it.trim().equals(pkg, ignoreCase = true) }) return false
+        return pkg in STRICT_UPI_LATCH_PACKAGES
     }
 
     fun isProtected(

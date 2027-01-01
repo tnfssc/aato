@@ -62,8 +62,8 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.core.McpCallEvent
 import page.sharath.aato.core.McpServer
 import page.sharath.aato.core.McpTunnelClient
-import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoMcpService
+import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
@@ -89,7 +89,7 @@ fun McpServerSheet(
 
     val prefsVersion by app.prefs.version.collectAsState()
     val mcpState by AatoMcpService.state.collectAsState()
-    val a11yConnected by AatoAccessibilityService.connected.collectAsState()
+    val shizukuReady = remember(prefsVersion, mcpState.running) { ShizukuControlClient.isReady() }
 
     val storedPort = remember(prefsVersion) { app.prefs.mcpPort }
     val token = remember(prefsVersion) { app.prefs.mcpToken }
@@ -654,10 +654,10 @@ fun McpServerSheet(
             ) {
                 McpCapabilityRow(
                     title = "Screen Control",
-                    subtitle = if (a11yConnected) {
-                        "Snapshots, screenshots, taps, typing & app launch"
+                    subtitle = if (shizukuReady) {
+                        "Snapshots, screenshots, taps, typing & app launch via Shizuku"
                     } else {
-                        "Enable Screen Control in Settings to allow gestures"
+                        "Start & connect Shizuku in Settings to allow gestures"
                     },
                     checked = allowScreen,
                     onToggle = {
@@ -669,7 +669,7 @@ fun McpServerSheet(
                 AatoHairlineDivider(startInset = 50.dp)
                 McpCapabilityRow(
                     title = "Data Connectors",
-                    subtitle = "Notifications, calendar, contacts, SMS, clipboard & device",
+                    subtitle = "Notifications, calendar, contacts, clipboard & device",
                     checked = allowData,
                     onToggle = {
                         app.prefs.mcpAllowData = !allowData

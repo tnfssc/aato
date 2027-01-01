@@ -4,8 +4,6 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
@@ -75,8 +73,6 @@ class AatoRecognitionService : RecognitionService() {
 }
 
 class AatoAssistSession(context: Context) : VoiceInteractionSession(context) {
-    private val ui = Handler(Looper.getMainLooper())
-
     override fun onCreateContentView(): View = View(context)
 
     override fun onShow(args: Bundle?, showFlags: Int) {
@@ -93,28 +89,15 @@ class AatoAssistSession(context: Context) : VoiceInteractionSession(context) {
             hide()
             return
         }
-        val a11y = AatoAccessibilityService.instance
-        val inBank = a11y?.let { svc ->
-            val pkg = svc.lastForegroundPackage
-            pkg.isNotBlank() && AatoControlManager.isProtectedBankingApp(context, pkg)
-        } ?: false
 
-        if (a11y != null && !inBank) {
-            // Release assistant session window first so the Skydive Bar or overlay cleanly takes focus
+        if (AatoApp.instance.prefs.powerButtonSkydiveVoice && AatoLiveVoiceService.startLive(context)) {
             hide()
-            val launchSkydiveVoice = AatoApp.instance.prefs.powerButtonSkydiveVoice
-            ui.postDelayed({
-                if (launchSkydiveVoice) {
-                    a11y.overlay.openSkydiveBar(startVoice = true, focusInlineType = false)
-                } else {
-                    a11y.overlay.openFloatingChatDrawer(targetChat, focusInput = true)
-                }
-            }, 60L)
             return
         }
 
         val intent = Intent(context, SummonActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(SummonActivity.EXTRA_START_VOICE, AatoApp.instance.prefs.powerButtonSkydiveVoice)
         }
         // Android 15/16 requires startAssistantActivity() from VoiceInteractionSession to avoid BAL blocks
         val launched = runCatching {

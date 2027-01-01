@@ -37,13 +37,14 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Foreground execution service owning per-chat Pi/OpenCode-inspired [AgentSession] instances.
  *
- * Notification architecture (ZERO spam, strictly ordered, inline-replyable, MessagingStyle):
- * - Slot 1 (`NOTIF_LIVE_ID`): Silent ongoing progress (Android 16 Promoted Live Update + ProgressStyle segments)
- *   with single `Stop` button; removed safely via `activeRunCount` only when the last run ends.
- * - Slot 2 (`chatNotifId(chatId)`): Strictly ONE `MessagingStyle` notification per chat, replaced in-place
- *   showing the last 5 non-whisper messages in exact chronological order.
- *   - On `ask()`: includes direct `RemoteInput` inline Reply + at most 1 short crisp button (`Continue` / `Approve`).
- *   - Cancelled automatically whenever the user opens that chat in MainActivity or the Floating Bubble.
+ * Zero-overlay Notification Shade architecture:
+ * - Slot 0 (`NOTIF_SHADE_DOCK_ID`, managed by [AatoShadeController]): Silent idle dock (`Ask` / `Voice` / `New`).
+ *   Automatically hides while a run is active so there are never duplicate ongoing notifications.
+ * - Slot 1 (`NOTIF_LIVE_ID`): Silent ongoing progress (Android 16 Promoted Live Update + ProgressStyle)
+ *   with inline **`Steer`** (`RemoteInput`) + **`Stop`** buttons.
+ * - Slot 2 (`chatNotifId(chatId)`): Strictly ONE concise, anti-spam `MessagingStyle` notification per chat
+ *   (bodies clamped to 1–2 short lines so shade cards never block you, while full Markdown lives in chat),
+ *   always supporting inline **`Reply`** + up to 2 crisp action buttons for `ask` / `notify` / automations.
  */
 class AatoAgentService : Service() {
     companion object {
@@ -53,6 +54,8 @@ class AatoAgentService : Service() {
 
         private const val NOTIF_LIVE_ID = 4101
         private const val NOTIF_CHAT_BASE_ID = 4300
+        private const val SHADE_MAX_BODY_CHARS = 160
+        private const val SHADE_MAX_TITLE_CHARS = 48
 
         const val EXTRA_CHAT_ID = "chat_id"
         const val EXTRA_PROMPT = "prompt"
@@ -87,33 +90,6 @@ class AatoAgentService : Service() {
             val targetChatId = chatId?.takeIf { it.isNotBlank() } ?: AatoApp.instance.chats.activeChatId.value
             val app = AatoApp.instance
             val live = app.liveState.value
-
-            // If Screen Control was paused for banking and On-Demand auto-enable isn't active,
-            // queue the prompt instead of failing with an error — flipping Control back on auto-runs it!
-            val onDemandReady = app.prefs.onDemandControlEnabled &&
-                AatoControlManager.hasSecureSettingsPermission(context)
-            if (!AatoAccessibilityService.connected.value && !onDemandReady && app.prefs.bankingPausedByUser) {
-                if (!alreadyAppended) {
-                    app.chats.append(
-                        targetChatId,
-                        StreamStore.Entry(
-                            kind = StreamStore.Kind.USER,
-                            body = prompt,
-                            meta = if (imageBase64 != null) "image" else "",
-                        ),
-                    )
-                }
-                app.queuePendingPrompt(
-                    AatoApp.PendingPrompt(
-                        chatId = targetChatId,
-                        prompt = prompt,
-                        imageBase64 = imageBase64,
-                        imageMime = imageMime,
-                        approveNextAction = approveNextAction,
-                    ),
-                )
-                return
-            }
 
             // Pi-style mid-run steering: if this exact chat is already running, steer it in-place without killing!
             val svc = activeInstance
@@ -152,7 +128,7 @@ class AatoAgentService : Service() {
             ensureChannelsStatic(nm)
             val notifId = chatNotifId(chatId)
             val openPi = openChatPendingIntentStatic(context, chatId, notifId)
-            val style = buildMessagingStyle(context, chatId, "Aato", "Working on your reply…")
+            val style = buildCompactMessagingStyle(chatId, "Aato", "Working on your reply…")
             val n = NotificationCompat.Builder(context, CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_aato_notification)
                 .setColor(0xFF34D399.toInt())
@@ -171,13 +147,12 @@ class AatoAgentService : Service() {
             ensureChannelsStatic(nm)
             val notifId = chatNotifId(chatId)
             val openPi = openChatPendingIntentStatic(context, chatId, notifId)
-            val body = "Tap to open Aato and run: ${prompt.take(120)}"
+            val body = "Tap to open Aato: ${prompt.take(100)}"
             val n = NotificationCompat.Builder(context, CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_aato_notification)
                 .setColor(0xFFFBBF24.toInt())
-                .setContentTitle("Aato needs foreground to start")
+                .setContentTitle("Open Aato to run")
                 .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setWhen(System.currentTimeMillis())
                 .setShowWhen(true)
                 .setAutoCancel(true)
@@ -195,9 +170,10 @@ class AatoAgentService : Service() {
                 description = "Urgent alerts when Aato pauses for password, OTP, approval, or a choice."
             }
             val updates = NotificationChannel(CHANNEL_UPDATES, "Updates & receipts", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Single latest status update per chat."
+                description = "Concise, replyable status updates per chat."
             }
             nm.createNotificationChannels(listOf(live, ask, updates))
+            AatoShadeController.ensureChannel(nm)
         }
 
         private fun openChatPendingIntentStatic(context: Context, chatId: String, reqCode: Int): PendingIntent =
@@ -210,8 +186,38 @@ class AatoAgentService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
 
-        internal fun buildMessagingStyle(
-            @Suppress("UNUSED_PARAMETER") context: Context,
+        /**
+         * Clamps notification titles and bodies to crisp, scannable 1–2 line cards so Aato
+         * NEVER spams the notification shade with walls of text. Full Markdown always stays in chat.
+         */
+        internal fun compactShadeTitle(raw: String, fallback: String = "Aato"): String {
+            val plain = AndroidMarkdownFormatter.formatNotificationPreview(raw, SHADE_MAX_TITLE_CHARS).trim()
+            return plain.ifBlank { fallback }
+        }
+
+        internal fun compactShadeBody(raw: String, maxChars: Int = SHADE_MAX_BODY_CHARS): String {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return ""
+            val lines = clean.lineSequence()
+                .map { line ->
+                    AndroidMarkdownFormatter.formatNotificationPreview(line, maxChars).trim()
+                }
+                .filter { it.isNotEmpty() }
+                .toList()
+            if (lines.isEmpty()) return ""
+            val joined = lines.take(2).joinToString("\n")
+            val truncatedByLines = lines.size > 2
+            val clipped = if (joined.length > maxChars) {
+                joined.take(maxChars - 1).trimEnd() + "…"
+            } else if (truncatedByLines) {
+                "$joined…"
+            } else {
+                joined
+            }
+            return clipped
+        }
+
+        internal fun buildCompactMessagingStyle(
             chatId: String,
             fallbackTitle: String,
             fallbackBody: String,
@@ -221,32 +227,43 @@ class AatoAgentService : Service() {
             val style = NotificationCompat.MessagingStyle(userPerson)
             val chatTitle = AatoApp.instance.chats.getChat(chatId)?.title
                 ?.takeIf { it.isNotBlank() && it != "New chat" }
+                ?.let { compactShadeTitle(it, "Aato") }
             if (chatTitle != null) {
                 style.setConversationTitle(chatTitle)
             }
+            // Keep at most the last 3 turns in the shade so cards stay compact and fast to scan
             val recent = AatoApp.instance.chats.entriesFor(chatId)
                 .filter { it.kind != StreamStore.Kind.WHISPER }
-                .takeLast(5)
+                .takeLast(3)
             if (recent.isEmpty()) {
-                val msg = AndroidMarkdownFormatter.formatNotificationMessage(
-                    title = fallbackTitle,
-                    body = fallbackBody.ifBlank { fallbackTitle.ifBlank { "Aato" } },
-                )
-                style.addMessage(msg, System.currentTimeMillis(), aatoPerson)
+                val summary = formatCompactShadeLine(fallbackTitle, fallbackBody)
+                style.addMessage(summary.ifBlank { "Aato" }, System.currentTimeMillis(), aatoPerson)
             } else {
                 for (entry in recent) {
                     val sender = if (entry.kind == StreamStore.Kind.USER) userPerson else aatoPerson
-                    val formatted: CharSequence = if (entry.kind == StreamStore.Kind.USER) {
-                        entry.body.trim()
+                    val msg = if (entry.kind == StreamStore.Kind.USER) {
+                        compactShadeBody(entry.body, maxChars = 120)
                     } else {
-                        AndroidMarkdownFormatter.formatNotificationMessage(entry.title, entry.body)
+                        formatCompactShadeLine(entry.title, entry.body)
                     }
-                    if (formatted.isNotBlank()) {
-                        style.addMessage(formatted, entry.timestampMs, sender)
+                    if (msg.isNotBlank()) {
+                        style.addMessage(msg, entry.timestampMs, sender)
                     }
                 }
             }
             return style
+        }
+
+        private fun formatCompactShadeLine(title: String, body: String): String {
+            val t = title.trim().takeIf { it.isNotEmpty() && !it.equals("Done", ignoreCase = true) }
+                ?.let { compactShadeTitle(it, "") }
+                .orEmpty()
+            val b = compactShadeBody(body, SHADE_MAX_BODY_CHARS)
+            return when {
+                t.isNotEmpty() && b.isNotEmpty() && !b.startsWith(t, ignoreCase = true) -> "$t — $b"
+                b.isNotEmpty() -> b
+                else -> t
+            }
         }
 
         @Volatile
@@ -342,6 +359,7 @@ class AatoAgentService : Service() {
                     return START_NOT_STICKY
                 }
 
+                AatoShadeController.hideForActiveRun(this)
                 val notif = buildLiveNotification(chatId, "Thinking…", 0, null)
                 val hasMicPerm = androidx.core.content.ContextCompat.checkSelfPermission(
                     this,
@@ -354,7 +372,7 @@ class AatoAgentService : Service() {
         }
     }
 
-    // Manifest declares android:foregroundServiceType="specialUse|microphone"; AGP debug lint misses it across .dev suffix.
+    // Manifest declares android:foregroundServiceType="specialUse|microphone"; AGP debug lint misses it across suffixes.
     @SuppressLint("ForegroundServiceType")
     private fun startAgentForeground(notif: Notification, hasMicPerm: Boolean) {
         if (Build.VERSION.SDK_INT >= 34) {
@@ -404,11 +422,10 @@ class AatoAgentService : Service() {
                     kind = StreamStore.Kind.WHISPER,
                     title = "Paused",
                     body = "Background time limit reached — reply to continue.",
-                )
+                ),
             )
-            postUpdateNotification(runningChatId, "Aato paused", "Background time limit reached — tap or reply to continue.")
+            postUpdateNotification(runningChatId, "Aato paused", "Time limit reached — reply to continue.")
         }
-        AatoAccessibilityService.instance?.overlay?.onRunStopped()
         app.updateLiveState {
             it.copy(
                 running = false,
@@ -437,20 +454,18 @@ class AatoAgentService : Service() {
                     kind = StreamStore.Kind.USER,
                     body = trimmed,
                     meta = "steer",
-                )
+                ),
             )
         }
-        AatoAccessibilityService.instance?.overlay?.onRunStatus(
-            chatId,
-            "Steering: ${trimmed.take(28)}",
-            AatoApp.instance.liveState.value.step,
-        )
+        val live = AatoApp.instance.liveState.value
+        val statusText = "Steering: ${trimmed.take(32)}"
+        AatoApp.instance.updateLiveState { it.copy(status = statusText) }
+        notifManager.notify(NOTIF_LIVE_ID, buildLiveNotification(chatId, statusText, live.step, live.plan))
     }
 
     private fun stopRunImmediately() {
         driver.cancelled = true
         activeSession?.stop()
-        AatoAccessibilityService.instance?.overlay?.onRunStopped()
         AatoApp.instance.updateLiveState {
             it.copy(
                 running = false,
@@ -482,6 +497,7 @@ class AatoAgentService : Service() {
             activeRunCount.set(0)
             notifManager.cancel(NOTIF_LIVE_ID)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            AatoShadeController.sync(this)
             stopSelf()
         }
     }
@@ -505,7 +521,7 @@ class AatoAgentService : Service() {
                     kind = StreamStore.Kind.ERROR,
                     title = "API key needed",
                     body = "Open Settings and add your API key.",
-                )
+                ),
             )
             finishRunForegroundSlot()
             return
@@ -532,7 +548,6 @@ class AatoAgentService : Service() {
             )
             cancelChatNotification(this, chatId)
         }
-        AatoAccessibilityService.instance?.overlay?.dismissAskOverlay()
 
         worker.execute {
             val wakeLock = runCatching {
@@ -576,31 +591,20 @@ class AatoAgentService : Service() {
                         latestArtifactPath = null,
                     )
                 }
-                AatoAccessibilityService.instance?.setAutomationProfileActive(true)
-                AatoAccessibilityService.instance?.overlay?.onRunStarted(chatId, "Thinking…")
 
-                // CRITICAL UX FIX: If the user resumed a paused ask() from inside Aato's MainActivity,
-                // automatically return to the app the agent was previously controlling so it doesn't wake up stranded on Aato!
-                if (wasPausedAsk && savedTargetPkg.isNotBlank() && savedTargetPkg != packageName && !resumingFromBackground) {
-                    val fgNow = AatoAccessibilityService.instance?.getCurrentState()?.packageName.orEmpty()
-                    if (fgNow == packageName || MainActivity.isForeground) {
-                        app.updateLiveState { it.copy(status = "Returning to app…") }
-                        runCatching {
-                            val openRes = driver.openApp(savedTargetPkg)
-                            if (openRes.startsWith("App not found") || openRes.startsWith("Could not")) {
-                                driver.pressKey("back")
-                            }
-                            val deadline = System.currentTimeMillis() + 1800L
-                            while (System.currentTimeMillis() < deadline) {
-                                Thread.sleep(150L)
-                                val pkg = AatoAccessibilityService.instance?.getCurrentState()?.packageName.orEmpty()
-                                if (pkg.isNotBlank() && pkg != packageName) break
-                            }
+                // If the user resumed a paused ask() from inside Aato, return to the app the agent was controlling.
+                if (wasPausedAsk && savedTargetPkg.isNotBlank() && savedTargetPkg != packageName && !resumingFromBackground && MainActivity.isForeground) {
+                    app.updateLiveState { it.copy(status = "Returning to app…") }
+                    runCatching {
+                        val openRes = driver.openApp(savedTargetPkg)
+                        if (openRes.startsWith("App not found") || openRes.startsWith("Could not")) {
+                            driver.pressKey("back")
                         }
+                        Thread.sleep(600L)
                     }
                 }
 
-                val res = session.runTurn(
+                session.runTurn(
                     userPrompt = prompt,
                     attachedImageBase64 = imgB64,
                     attachedImageMime = imgMime,
@@ -615,7 +619,6 @@ class AatoAgentService : Service() {
                                     streamingText = "",
                                 )
                             }
-                            AatoAccessibilityService.instance?.overlay?.onRunStatus(chatId, status, step)
                             notifManager.notify(NOTIF_LIVE_ID, buildLiveNotification(chatId, status, step, currentPlanState))
                         }
 
@@ -634,12 +637,6 @@ class AatoAgentService : Service() {
                         override fun onPlanUpdated(plan: AgentSession.PlanState) {
                             currentPlanState = plan
                             app.updateLiveState { it.copy(plan = plan) }
-                            AatoAccessibilityService.instance?.overlay?.onRunPlan(
-                                chatId,
-                                plan.progressLabel(),
-                                plan.completedCount,
-                                plan.items.size,
-                            )
                             val live = app.liveState.value
                             notifManager.notify(
                                 NOTIF_LIVE_ID,
@@ -661,7 +658,7 @@ class AatoAgentService : Service() {
                                     title = artifact.caption.ifBlank { "Captured ${artifact.kind}" },
                                     body = artifact.path,
                                     meta = "artifact|${artifact.kind}|${artifact.path}|${artifact.width}x${artifact.height}",
-                                )
+                                ),
                             )
                         }
 
@@ -684,7 +681,6 @@ class AatoAgentService : Service() {
                                     recentCommands = (it.recentCommands + "$ ${step.command}").takeLast(8),
                                 )
                             }
-                            AatoAccessibilityService.instance?.overlay?.onRunCli(step.command, step.outputPreview, step.exitCode)
                             app.chats.append(
                                 chatId,
                                 StreamStore.Entry(
@@ -692,7 +688,7 @@ class AatoAgentService : Service() {
                                     title = step.status,
                                     body = step.command,
                                     meta = "${step.exitCode}|${step.durationMs}|${step.outputPreview}",
-                                )
+                                ),
                             )
                         }
 
@@ -704,10 +700,14 @@ class AatoAgentService : Service() {
                                     title = payload.title,
                                     body = payload.body,
                                     choices = listOfNotNull(payload.actionLabel),
-                                )
+                                ),
                             )
-                            AatoAccessibilityService.instance?.overlay?.onRunNotify(chatId, payload.title, payload.body)
-                            postUpdateNotification(chatId, payload.title, payload.body)
+                            postUpdateNotification(
+                                chatId = chatId,
+                                title = payload.title,
+                                body = payload.body,
+                                actionLabel = payload.actionLabel,
+                            )
                         }
 
                         override fun onAsk(payload: AgentSession.AskPayload) {
@@ -727,7 +727,7 @@ class AatoAgentService : Service() {
                                     body = payload.body,
                                     choices = choices,
                                     meta = "${payload.mode.name}|${payload.targetPackage}",
-                                )
+                                ),
                             )
                             app.updateLiveState { it.copy(pendingAskId = entry.id) }
                             postAskNotification(chatId, payload.title, payload.body, payload.mode, choices)
@@ -743,11 +743,9 @@ class AatoAgentService : Service() {
                                     title = payload.title,
                                     body = payload.body,
                                     meta = telemetryMeta,
-                                )
+                                ),
                             )
-                            // Only post completion notification if Aato isn't already visible in foreground
-                            val fgNow = AatoAccessibilityService.instance?.getCurrentState()?.packageName.orEmpty()
-                            if (fgNow != packageName && !MainActivity.isForeground) {
+                            if (!MainActivity.isForeground) {
                                 postUpdateNotification(chatId, payload.title, payload.body)
                             } else if (alreadyAppended) {
                                 cancelChatNotification(this@AatoAgentService, chatId)
@@ -761,8 +759,11 @@ class AatoAgentService : Service() {
                                     kind = StreamStore.Kind.ERROR,
                                     title = "Stopped with error",
                                     body = message,
-                                )
+                                ),
                             )
+                            if (!MainActivity.isForeground) {
+                                postUpdateNotification(chatId, "Stopped with error", message)
+                            }
                         }
 
                         override fun onStopped() {
@@ -772,7 +773,7 @@ class AatoAgentService : Service() {
                                     kind = StreamStore.Kind.WHISPER,
                                     title = "Stopped",
                                     body = "Control returned to you.",
-                                )
+                                ),
                             )
                         }
                     },
@@ -789,29 +790,6 @@ class AatoAgentService : Service() {
                             thinkingText = "",
                         )
                     }
-                }
-
-                // Hand outcome cleanly to the Messenger-style Floating Bubble overlay
-                val onDemandActive = app.prefs.onDemandControlEnabled &&
-                    AatoControlManager.hasSecureSettingsPermission(this)
-                val overlay = AatoAccessibilityService.instance?.overlay
-                when (res.outcome) {
-                    AgentSession.TurnResult.Outcome.ASK -> {
-                        val ask = res.ask
-                        if (ask != null && !onDemandActive) {
-                            overlay?.onRunAsk(chatId, ask)
-                        } else {
-                            overlay?.onRunStopped()
-                        }
-                    }
-                    AgentSession.TurnResult.Outcome.DONE -> {
-                        if (!onDemandActive) {
-                            overlay?.onRunDone(chatId, res.done?.title.orEmpty().ifBlank { "Done" }, res.done?.body.orEmpty())
-                        } else {
-                            overlay?.onRunStopped()
-                        }
-                    }
-                    else -> overlay?.onRunStopped()
                 }
             } finally {
                 activeWakeLock.compareAndSet(wakeLock, null)
@@ -837,6 +815,15 @@ class AatoAgentService : Service() {
                 .putExtra(AatoActionReceiver.EXTRA_CHAT_ID, chatId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val steerPi = PendingIntent.getBroadcast(
+            this,
+            102,
+            Intent(this, AatoActionReceiver::class.java)
+                .setAction(AatoActionReceiver.ACTION_STEER)
+                .putExtra(AatoActionReceiver.EXTRA_CHAT_ID, chatId),
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val compactStatus = compactShadeBody(status, maxChars = 90).ifBlank { "Working…" }
 
         if (Build.VERSION.SDK_INT >= 36) {
             return runCatching {
@@ -853,11 +840,19 @@ class AatoAgentService : Service() {
                     step > 0 -> "Step $step"
                     else -> "Aato"
                 }
+                val nativeRemoteInput = android.app.RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
+                    .setLabel("Steer Aato mid-run…")
+                    .build()
+                val steerAction = Notification.Action.Builder(null, "Steer", steerPi)
+                    .addRemoteInput(nativeRemoteInput)
+                    .setAllowGeneratedReplies(false)
+                    .build()
+
                 Notification.Builder(this, CHANNEL_LIVE)
                     .setSmallIcon(R.drawable.ic_aato_notification)
                     .setColor(0xFF34D399.toInt())
-                    .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato")
-                    .setContentText(status)
+                    .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato · Working")
+                    .setContentText(compactStatus)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
@@ -865,11 +860,12 @@ class AatoAgentService : Service() {
                     .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                     .setContentIntent(openPi)
                     .setStyle(style)
+                    .addAction(steerAction)
                     .addAction(Notification.Action.Builder(null, "Stop", stopPi).build())
                     .build()
-            }.getOrElse { fallbackLiveNotification(status, step, plan, openPi, stopPi) }
+            }.getOrElse { fallbackLiveNotification(compactStatus, step, plan, openPi, steerPi, stopPi) }
         }
-        return fallbackLiveNotification(status, step, plan, openPi, stopPi)
+        return fallbackLiveNotification(compactStatus, step, plan, openPi, steerPi, stopPi)
     }
 
     private fun fallbackLiveNotification(
@@ -877,17 +873,26 @@ class AatoAgentService : Service() {
         step: Int,
         plan: AgentSession.PlanState?,
         openPi: PendingIntent,
+        steerPi: PendingIntent,
         stopPi: PendingIntent,
     ): Notification {
+        val compatRemoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
+            .setLabel("Steer Aato mid-run…")
+            .build()
+        val steerAction = NotificationCompat.Action.Builder(0, "Steer", steerPi)
+            .addRemoteInput(compatRemoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
         val builder = NotificationCompat.Builder(this, CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_aato_notification)
             .setColor(0xFF34D399.toInt())
-            .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato")
+            .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato · Working")
             .setContentText(status)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPi)
+            .addAction(steerAction)
             .addAction(0, "Stop", stopPi)
         if (plan != null && plan.items.isNotEmpty()) {
             builder.setProgress(plan.items.size, plan.completedCount, false)
@@ -898,9 +903,8 @@ class AatoAgentService : Service() {
     }
 
     /**
-     * Strictly ONE `MessagingStyle` notification per chat, replaced in-place, ordered chronologically.
-     * Always provides inline `RemoteInput` Reply (reply directly in shade without switching apps!)
-     * and at most ONE short guaranteed-readable quick button (`Continue` or `Approve`).
+     * Strictly ONE compact `MessagingStyle` notification per chat, replaced in-place.
+     * Always provides inline `RemoteInput` Reply plus up to TWO crisp, short action buttons.
      */
     private fun postAskNotification(
         chatId: String,
@@ -928,67 +932,102 @@ class AatoAgentService : Service() {
             .setAllowGeneratedReplies(false)
             .build()
 
-        // Avoid a duplicate heads-up colliding behind our own floating Takeover bar when it's already on screen
-        val overlayWillHandleOnScreen = AatoAccessibilityService.instance != null &&
-            !MainActivity.isForeground
-        val channelId = if (overlayWillHandleOnScreen) CHANNEL_UPDATES else CHANNEL_NEEDS_YOU
-
-        val cleanTitle = AndroidMarkdownFormatter.formatNotificationInline(title.ifBlank { "Needs you" })
-        val previewBody = AndroidMarkdownFormatter.formatNotificationPreview(body)
-        val builder = NotificationCompat.Builder(this, channelId)
+        val cleanTitle = compactShadeTitle(title, "Needs you")
+        val previewBody = compactShadeBody(body)
+        val builder = NotificationCompat.Builder(this, CHANNEL_NEEDS_YOU)
             .setSmallIcon(R.drawable.ic_aato_notification)
             .setColor(0xFFFBBF24.toInt())
             .setContentTitle(cleanTitle)
             .setContentText(previewBody)
-            .setStyle(buildMessagingStyle(this, chatId, title.ifBlank { "Needs you" }, body))
-            .setPriority(if (overlayWillHandleOnScreen) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
+            .setStyle(buildCompactMessagingStyle(chatId, cleanTitle, previewBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(openPi)
             .addAction(replyAction)
 
-        // Keep at most ONE crisp short action button guaranteed never to truncate in the shade
-        val quickLabel = when (mode) {
-            AgentSession.AskMode.TAKEOVER -> "Continue"
-            AgentSession.AskMode.CHOICE -> choices.firstOrNull()?.takeIf { it.length <= 12 }
-            AgentSession.AskMode.INPUT -> null
+        val quickLabels = when (mode) {
+            AgentSession.AskMode.TAKEOVER -> listOf("Continue")
+            AgentSession.AskMode.CHOICE -> choices.filter { it.length <= 16 }.take(2)
+            AgentSession.AskMode.INPUT -> emptyList()
         }
-        if (quickLabel != null) {
+        quickLabels.forEachIndexed { idx, label ->
             val choicePi = PendingIntent.getBroadcast(
                 this,
-                notifId + 2000,
+                notifId + 2000 + idx,
                 Intent(this, AatoActionReceiver::class.java)
                     .setAction(AatoActionReceiver.ACTION_CHOICE)
                     .putExtra(AatoActionReceiver.EXTRA_CHAT_ID, chatId)
-                    .putExtra(AatoActionReceiver.EXTRA_CHOICE_TEXT, quickLabel),
+                    .putExtra(AatoActionReceiver.EXTRA_CHOICE_TEXT, label),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            builder.addAction(0, quickLabel, choicePi)
+            builder.addAction(0, label, choicePi)
         }
 
         notifManager.notify(notifId, builder.build())
     }
 
-    /** Strictly replaces this chat's single notification slot in-place using `MessagingStyle`. */
-    private fun postUpdateNotification(chatId: String, title: String, body: String) {
+    /**
+     * Strictly replaces this chat's single notification slot in-place with a concise, scannable card.
+     * Includes inline **`Reply`** (and an optional crisp `actionLabel` button for automations/routines)
+     * so the user can follow up right from the shade without opening the app.
+     */
+    private fun postUpdateNotification(
+        chatId: String,
+        title: String,
+        body: String,
+        actionLabel: String? = null,
+    ) {
         val notifId = chatNotifId(chatId)
         val openPi = openChatPendingIntentStatic(this, chatId, notifId)
-        val cleanTitle = AndroidMarkdownFormatter.formatNotificationInline(title.ifBlank { "Aato" })
-        val previewBody = AndroidMarkdownFormatter.formatNotificationPreview(body)
-        val n = NotificationCompat.Builder(this, CHANNEL_UPDATES)
+        val cleanTitle = compactShadeTitle(title, "Aato")
+        val previewBody = compactShadeBody(body)
+
+        val remoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
+            .setLabel("Reply to Aato…")
+            .build()
+        val replyPi = PendingIntent.getBroadcast(
+            this,
+            notifId + 3000,
+            Intent(this, AatoActionReceiver::class.java)
+                .setAction(AatoActionReceiver.ACTION_INLINE_REPLY)
+                .putExtra(AatoActionReceiver.EXTRA_CHAT_ID, chatId),
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val replyAction = NotificationCompat.Action.Builder(0, "Reply", replyPi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_aato_notification)
             .setColor(0xFF34D399.toInt())
             .setContentTitle(cleanTitle)
             .setContentText(previewBody)
-            .setStyle(buildMessagingStyle(this, chatId, title.ifBlank { "Aato" }, body))
+            .setStyle(buildCompactMessagingStyle(chatId, cleanTitle, previewBody))
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(openPi)
-            .build()
-        notifManager.notify(notifId, n)
+            .addAction(replyAction)
+
+        val cleanAction = actionLabel?.trim()?.takeIf { it.isNotEmpty() && it.length <= 16 }
+        if (cleanAction != null) {
+            val actionPi = PendingIntent.getBroadcast(
+                this,
+                notifId + 3500,
+                Intent(this, AatoActionReceiver::class.java)
+                    .setAction(AatoActionReceiver.ACTION_CHOICE)
+                    .putExtra(AatoActionReceiver.EXTRA_CHAT_ID, chatId)
+                    .putExtra(AatoActionReceiver.EXTRA_CHOICE_TEXT, cleanAction),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, cleanAction, actionPi)
+        }
+
+        notifManager.notify(notifId, builder.build())
     }
 
     override fun onDestroy() {

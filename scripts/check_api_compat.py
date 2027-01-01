@@ -47,27 +47,22 @@ ABSTRACT_SB_METHODS = {
 # Explicit SDK_INT-guarded Android API > 31 usages in page/sharath/aato/.
 # Any new API > 31 call must be guarded with Build.VERSION.SDK_INT and listed here.
 GUARDED_APP_CALLS = {
-    # AatoAccessibilityService: SDK_INT >= 33 (FLAG_INPUT_METHOD_EDITOR / onCreateInputMethod), SDK_INT >= 34 (isAccessibilityDataSensitive, takeScreenshotOfWindow), SDK_INT >= 36 (getChecked)
-    ("page/sharath/aato/service/AatoAccessibilityService", "android/accessibilityservice/InputMethod", None),
-    ("page/sharath/aato/service/AatoAccessibilityIme", "android/accessibilityservice/InputMethod", None),
-    ("page/sharath/aato/service/AatoAccessibilityIme", "android/accessibilityservice/InputMethod$AccessibilityInputConnection", None),
-    ("page/sharath/aato/service/AatoAccessibilityService", "android/view/accessibility/AccessibilityNodeInfo", "isAccessibilityDataSensitive"),
-    ("page/sharath/aato/service/AatoAccessibilityService", "android/accessibilityservice/AccessibilityService", "takeScreenshotOfWindow"),
-    ("page/sharath/aato/service/AatoAccessibilityService", "android/view/accessibility/AccessibilityNodeInfo", "getChecked"),
+    # ShizukuControlService: SDK_INT >= 34 (isAccessibilityDataSensitive), SDK_INT >= 36 (getChecked)
+    ("page/sharath/aato/service/ShizukuControlService", "android/view/accessibility/AccessibilityNodeInfo", "isAccessibilityDataSensitive"),
+    ("page/sharath/aato/service/ShizukuControlService", "android/view/accessibility/AccessibilityNodeInfo", "getChecked"),
     # AatoAgentService: SDK_INT >= 36 (Promoted Live Update ProgressStyle)
     ("page/sharath/aato/service/AatoAgentService", "android/app/Notification$ProgressStyle", None),
     ("page/sharath/aato/service/AatoAgentService", "android/app/Notification$ProgressStyle$Segment", None),
     ("page/sharath/aato/service/AatoAgentService", "android/app/Notification$Builder", "setShortCriticalText"),
+    # AatoLiveVoiceService: SDK_INT >= 36 (Promoted Live Update short critical status chip)
+    ("page/sharath/aato/service/AatoLiveVoiceService", "android/app/Notification$Builder", "setShortCriticalText"),
     # AatoNotificationListener: SDK_INT >= 33 (typed getParcelableArray)
     ("page/sharath/aato/service/AatoNotificationListener", "android/os/Bundle", "getParcelableArray"),
     # SummonActivity: SDK_INT >= 33 (typed getParcelableExtra), SDK_INT >= 34 (overrideActivityTransition)
     ("page/sharath/aato/ui/SummonActivity", "android/content/Intent", "getParcelableExtra"),
     ("page/sharath/aato/ui/SummonActivity", "android/app/Activity", "overrideActivityTransition"),
-    # ResumeControlActivity: SDK_INT >= 34 (overrideActivityTransition)
-    ("page/sharath/aato/ui/ResumeControlActivity", "android/app/Activity", "overrideActivityTransition"),
-    # Quick Settings tiles: SDK_INT >= 34 (startActivityAndCollapse(PendingIntent))
+    # Quick Settings tile: SDK_INT >= 34 (startActivityAndCollapse(PendingIntent))
     ("page/sharath/aato/service/AatoTileService", "android/service/quicksettings/TileService", "startActivityAndCollapse"),
-    ("page/sharath/aato/service/AatoBankingTileService", "android/service/quicksettings/TileService", "startActivityAndCollapse"),
 }
 
 

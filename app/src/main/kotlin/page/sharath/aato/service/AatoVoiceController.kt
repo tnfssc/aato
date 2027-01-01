@@ -2,6 +2,7 @@ package page.sharath.aato.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -696,13 +698,31 @@ class AatoVoiceController(
     // Path 3: Android Platform SpeechRecognizer (Explicit Opt-In Fallback)
     // -------------------------------------------------------------------------
 
+    private fun findExternalRecognitionComponent(): ComponentName? = runCatching {
+        val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+        val services = appContext.packageManager.queryIntentServices(intent, 0)
+        val external = services
+            .mapNotNull { it.serviceInfo }
+            .filter { it.packageName != appContext.packageName }
+        // Prefer Google's system speech recognizer over random third-party providers
+        val preferred = external.firstOrNull {
+            it.packageName == "com.google.android.tts" ||
+                it.packageName == "com.google.android.googlequicksearchbox" ||
+                it.packageName == "com.google.android.as"
+        } ?: external.firstOrNull()
+        preferred?.let { ComponentName(it.packageName, it.name) }
+    }.getOrNull()
+
     private fun ensureSystemRecognizerOnMain(): SpeechRecognizer? {
         if (destroyed) return null
         sysRecognizer?.let { return it }
         val created = runCatching {
+            val externalComp = findExternalRecognitionComponent()
             when {
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ->
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+                externalComp != null ->
+                    SpeechRecognizer.createSpeechRecognizer(appContext, externalComp)
                 SpeechRecognizer.isRecognitionAvailable(appContext) ->
                     SpeechRecognizer.createSpeechRecognizer(appContext)
                 else -> null

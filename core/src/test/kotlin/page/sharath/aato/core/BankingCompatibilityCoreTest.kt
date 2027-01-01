@@ -179,7 +179,7 @@ class BankingCompatibilityCoreTest {
         assertTrue(leftBank.shouldClearDismissal)
         assertFalse(leftBank.shouldShowLivePrompt)
 
-        // 6. Idle + auto-pause OFF + hideOverlay ON -> HIDE_IDLE_OVERLAY only
+        // 6. Idle + auto-pause OFF + hideOverlay ON -> HIDE_IDLE_OVERLAY only (opt-in auto-pause)
         val idleHideOnly = BankingGuardPolicy.evaluate(
             packageName = bank,
             isProtectedBankingApp = true,
@@ -190,5 +190,12 @@ class BankingCompatibilityCoreTest {
         assertEquals(BankingGuardPolicy.Action.HIDE_IDLE_OVERLAY, idleHideOnly.action)
         assertTrue(idleHideOnly.shouldHideIdleOverlay)
         assertFalse(idleHideOnly.shouldShowLivePrompt)
+
+        // 7. Strict UPI latch app registry covers GPay India and honors exclusions
+        val gpay = BankingAppMatcher.GPAY_INDIA_PACKAGE
+        assertTrue(BankingAppMatcher.isStrictLatchApp(gpay))
+        assertTrue(BankingAppMatcher.isProtected(gpay))
+        assertFalse(BankingAppMatcher.isStrictLatchApp(gpay, excluded = setOf(gpay)))
+        assertFalse(BankingAppMatcher.isStrictLatchApp("com.whatsapp"))
     }
 }

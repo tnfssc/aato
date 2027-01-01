@@ -10,6 +10,8 @@ plugins {
 
 val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "1.8.9"
 val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_010_809_999
+val aatoAppIdSuffix = (findProperty("aatoAppIdSuffix") as String?)?.trim().orEmpty()
+val aatoAppLabel = (findProperty("aatoAppLabel") as String?)?.trim().orEmpty()
 
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
@@ -27,6 +29,10 @@ android {
 
     defaultConfig {
         applicationId = "page.sharath.aato"
+        if (aatoAppIdSuffix.isNotEmpty()) {
+            applicationIdSuffix = aatoAppIdSuffix
+        }
+        manifestPlaceholders["appLabel"] = aatoAppLabel.ifEmpty { "@string/app_name" }
         minSdk = 31
         targetSdk = 36
         versionCode = aatoVersionCode
@@ -75,9 +81,17 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += setOf(
+                "**/libsherpa-onnx-c-api.so",
+                "**/libsherpa-onnx-cxx-api.so",
+            )
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

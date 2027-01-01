@@ -8,24 +8,22 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.data.StreamStore
 
 /**
- * Handles notification shade quick actions without switching away from the user's current app:
- * - `Stop`: immediately stops the active run
- * - `Continue` / `Approve`: resumes paused chat right where it left off
- * - Inline `RemoteInput` reply: immediately echoes the reply in `MessagingStyle` (clearing the spinner)
- *   before resuming the chat in-place
+ * Handles Notification Shade actions without switching away from the user's current app:
+ * - `ACTION_SHADE_ASK`: inline `RemoteInput` prompt from the persistent Shade Dock
+ * - `ACTION_STEER`: inline `RemoteInput` mid-run steering from the Live Progress notification
+ * - `ACTION_STOP`: immediately stops the active run
+ * - `ACTION_CHOICE`: resumes a paused `ask` or `notify` card with a quick button tap
+ * - `ACTION_INLINE_REPLY`: inline `RemoteInput` reply on any chat / automation notification
  */
 class AatoActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_STOP = "page.sharath.aato.ACTION_STOP"
         const val ACTION_CHOICE = "page.sharath.aato.ACTION_CHOICE"
         const val ACTION_INLINE_REPLY = "page.sharath.aato.ACTION_INLINE_REPLY"
-        const val ACTION_PAUSE_FOR_BANKING = "page.sharath.aato.ACTION_PAUSE_FOR_BANKING"
-        const val ACTION_RESUME_CONTROL = "page.sharath.aato.ACTION_RESUME_CONTROL"
-        const val ACTION_DISMISS_PAUSED_NOTIF = "page.sharath.aato.ACTION_DISMISS_PAUSED_NOTIF"
-        const val ACTION_DISMISS_LIVE_BANKING_PROMPT = "page.sharath.aato.ACTION_DISMISS_LIVE_BANKING_PROMPT"
+        const val ACTION_SHADE_ASK = "page.sharath.aato.ACTION_SHADE_ASK"
+        const val ACTION_STEER = "page.sharath.aato.ACTION_STEER"
         const val EXTRA_CHOICE_TEXT = "choice_text"
         const val EXTRA_CHAT_ID = "chat_id"
-        const val EXTRA_APP_LABEL = "app_label"
         const val KEY_INLINE_REPLY = "key_inline_reply"
     }
 
@@ -33,16 +31,47 @@ class AatoActionReceiver : BroadcastReceiver() {
         val chatId = intent?.getStringExtra(EXTRA_CHAT_ID)?.takeIf { it.isNotBlank() }
         when (intent?.action) {
             ACTION_STOP -> AatoAgentService.stopActiveRun(context)
-            ACTION_PAUSE_FOR_BANKING -> {
-                val appLabel = intent.getStringExtra(EXTRA_APP_LABEL)?.takeIf { it.isNotBlank() }
-                AatoControlManager.pauseForBanking(context, reasonAppLabel = appLabel, postNotification = true)
+
+            ACTION_SHADE_ASK -> {
+                val prompt = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(KEY_INLINE_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (prompt.isNotEmpty()) {
+                    val targetChatId = chatId ?: AatoApp.instance.chats.activeChatId.value
+                    // Clear RemoteInput spinner immediately by refreshing the dock before live takes over
+                    AatoShadeController.hideForActiveRun(context)
+                    AatoAgentService.sendPrompt(
+                        context = context,
+                        prompt = prompt,
+                        chatId = targetChatId,
+                        resumingFromBackground = true,
+                    )
+                } else {
+                    AatoShadeController.sync(context)
+                }
             }
-            ACTION_RESUME_CONTROL -> AatoControlManager.resumeControl(context)
-            ACTION_DISMISS_PAUSED_NOTIF -> AatoControlManager.cancelPausedNotification(context)
-            ACTION_DISMISS_LIVE_BANKING_PROMPT -> {
-                AatoAccessibilityService.instance?.dismissBankingPromptForCurrentApp()
-                AatoControlManager.cancelLiveBankingPromptNotification(context)
+
+            ACTION_STEER -> {
+                val steerMsg = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(KEY_INLINE_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (steerMsg.isNotEmpty()) {
+                    val targetChatId = chatId
+                        ?: AatoApp.instance.liveState.value.runningChatId
+                        ?: AatoApp.instance.chats.activeChatId.value
+                    AatoAgentService.sendPrompt(
+                        context = context,
+                        prompt = steerMsg,
+                        chatId = targetChatId,
+                        resumingFromBackground = true,
+                    )
+                }
             }
+
             ACTION_CHOICE -> {
                 val choice = intent.getStringExtra(EXTRA_CHOICE_TEXT)?.trim().orEmpty()
                 if (choice.isNotEmpty()) {
@@ -65,6 +94,7 @@ class AatoActionReceiver : BroadcastReceiver() {
                     )
                 }
             }
+
             ACTION_INLINE_REPLY -> {
                 val reply = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(KEY_INLINE_REPLY)
@@ -81,7 +111,7 @@ class AatoActionReceiver : BroadcastReceiver() {
                             body = reply,
                         ),
                     )
-                    // Instantly re-post MessagingStyle with setOnlyAlertOnce(true) to clear RemoteInput spinner
+                    // Instantly re-post compact MessagingStyle with setOnlyAlertOnce(true) to clear RemoteInput spinner
                     AatoAgentService.repostInlineReplyFeedback(context, targetChatId)
                     AatoAgentService.sendPrompt(
                         context = context,

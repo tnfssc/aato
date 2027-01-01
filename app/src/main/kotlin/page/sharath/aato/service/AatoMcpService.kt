@@ -10,24 +10,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.text.InputType
-import android.text.TextUtils
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
 import androidx.core.app.ServiceCompat
-import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CompletableDeferred
@@ -52,7 +39,6 @@ import page.sharath.aato.driver.AndroidDataConnectors
 import page.sharath.aato.driver.AndroidShellSandbox
 import page.sharath.aato.driver.AndroidSurfaceDriver
 import page.sharath.aato.ui.AndroidMarkdownFormatter
-import page.sharath.aato.ui.AatoHaptics
 import page.sharath.aato.ui.MainActivity
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -323,9 +309,6 @@ class AatoMcpService : Service() {
     @Volatile
     private var activeTunnelHost: String = ""
 
-    @Volatile
-    private var activeAskOverlayView: View? = null
-
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
@@ -458,7 +441,6 @@ class AatoMcpService : Service() {
                     activeTool = null,
                     error = null,
                 )
-                AatoAccessibilityService.instance?.setAutomationProfileActive(true)
                 updateForegroundNotification()
                 if (prefs.mcpTunnelEnabled) {
                     syncTunnelState(true)
@@ -611,7 +593,7 @@ class AatoMcpService : Service() {
 
     private fun createMcpBackend(): McpBackend = object : McpBackend {
         override fun surfaceDriver(): SurfaceDriver? {
-            if (AatoControlManager.ensureConnectedForRun(this@AatoMcpService) == null) return null
+            if (ShizukuControlClient.ensureService(this@AatoMcpService) == null) return null
             return driver
         }
 
@@ -693,18 +675,6 @@ class AatoMcpService : Service() {
                 }
                 formatDataResult(dataConnectors.query("contacts", cliArgs))
             }
-            "sms" -> {
-                val cliArgs = buildList {
-                    args.optString("since").takeIf { it.isNotBlank() }?.let { add("--since"); add(it) }
-                    args.optString("query").takeIf { it.isNotBlank() }?.let { add("--query"); add(it) }
-                    val limit = args.optInt("limit", -1)
-                    if (limit > 0) {
-                        add("--limit")
-                        add(limit.toString())
-                    }
-                }
-                formatDataResult(dataConnectors.query("sms", cliArgs))
-            }
             "device" -> dataConnectors.getDeviceInfo()
             "clipboard" -> {
                 val action = args.optString("action").lowercase(Locale.ROOT)
@@ -723,7 +693,7 @@ class AatoMcpService : Service() {
         if (res.exitCode == 0) res.stdout.trimEnd() else "ERROR: ${res.stderr.trim().ifBlank { res.stdout.trim() }}"
 
     // -------------------------------------------------------------------------
-    // Remote MCP Ask / Takeover Approval Surface (Accessibility Overlay + Notification)
+    // Remote MCP Ask / Takeover Approval Surface (Interactive Notification)
     // -------------------------------------------------------------------------
 
     private fun requestUserApprovalBlocking(
@@ -752,10 +722,7 @@ class AatoMcpService : Service() {
             }
         }
 
-        val overlayShown = showAskOverlay(askId, normalizedMode, cleanTitle, body, effectiveChoices)
-        if (!overlayShown) {
-            postAskNotification(askId, normalizedMode, cleanTitle, body, effectiveChoices)
-        }
+        postAskNotification(askId, normalizedMode, cleanTitle, body, effectiveChoices)
 
         val effectiveTimeout = timeoutMs.coerceIn(5_000L, 600_000L)
         return try {
@@ -765,7 +732,6 @@ class AatoMcpService : Service() {
             }
         } finally {
             pendingAskRef.compareAndSet(pendingAskRef.get()?.takeIf { it.id == askId }, null)
-            dismissAskOverlay()
             notifManager.cancel(NOTIF_MCP_ASK_ID)
         }
     }
@@ -778,14 +744,12 @@ class AatoMcpService : Service() {
         }
         current.deferred.complete(response)
         pendingAskRef.compareAndSet(current, null)
-        dismissAskOverlay()
         notifManager.cancel(NOTIF_MCP_ASK_ID)
     }
 
     private fun cancelPendingAsk(reason: String) {
         val prev = pendingAskRef.getAndSet(null)
         prev?.deferred?.complete(reason)
-        dismissAskOverlay()
         runCatching { notifManager.cancel(NOTIF_MCP_ASK_ID) }
     }
 
@@ -813,254 +777,6 @@ class AatoMcpService : Service() {
             label.contains("confirm", ignoreCase = true) ||
             label.equals("yes", ignoreCase = true) ||
             label.equals("ok", ignoreCase = true)
-
-    private fun showAskOverlay(
-        askId: String,
-        mode: String,
-        title: String,
-        body: String,
-        choices: List<String>,
-    ): Boolean {
-        val a11y = AatoAccessibilityService.instance ?: return false
-        val wm = runCatching { a11y.getSystemService(Context.WINDOW_SERVICE) as WindowManager }.getOrNull() ?: return false
-        val dp = a11y.resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
-        val hairlinePx = maxOf(1, (0.75f * dp).toInt())
-        val isInputMode = mode == "input"
-        val isTakeover = mode == "takeover"
-
-        mainHandler.post {
-            dismissAskOverlayOnMain()
-            val wrap = LinearLayout(a11y).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(px(14), px(6), px(14), px(12))
-            }
-            val card = LinearLayout(a11y).apply {
-                orientation = LinearLayout.VERTICAL
-                elevation = 14f * dp
-                setPadding(px(16), px(14), px(16), px(14))
-                background = GradientDrawable().apply {
-                    setColor(0xFA14141B.toInt())
-                    cornerRadius = 22f * dp
-                    setStroke(hairlinePx, 0x52FBBF24)
-                }
-            }
-
-            val headRow = LinearLayout(a11y).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val amberDot = View(a11y).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(0xFFFBBF24.toInt())
-                }
-            }
-            headRow.addView(amberDot, LinearLayout.LayoutParams(px(8), px(8)).apply { marginEnd = px(9) })
-
-            val titleCol = LinearLayout(a11y).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            titleCol.addView(
-                TextView(a11y).apply {
-                    text = "REMOTE MCP"
-                    setTextColor(0xFFFBBF24.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                    letterSpacing = 0.08f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                },
-            )
-            titleCol.addView(
-                TextView(a11y).apply {
-                    text = AndroidMarkdownFormatter.formatOverlayInline(title, AndroidMarkdownFormatter.DARK_FALLBACK)
-                    setTextColor(0xFFF5F5F7.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    maxLines = 2
-                },
-            )
-            headRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-            val cancelBtn = TextView(a11y).apply {
-                text = "✕"
-                setTextColor(0xFF9898A6.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(0x18FFFFFF)
-                }
-                setOnClickListener { v ->
-                    AatoHaptics.tick(v)
-                    resolvePendingAsk(askId, "Cancelled by user", approveAction = false)
-                }
-            }
-            headRow.addView(cancelBtn, LinearLayout.LayoutParams(px(28), px(28)))
-            card.addView(headRow)
-
-            if (body.isNotBlank()) {
-                card.addView(
-                    TextView(a11y).apply {
-                        text = AndroidMarkdownFormatter.formatOverlaySpannable(body, AndroidMarkdownFormatter.DARK_FALLBACK)
-                        setTextColor(0xFFC8C8D4.toInt())
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        setLineSpacing(2.5f * dp, 1f)
-                        setPadding(0, px(7), 0, px(12))
-                        maxLines = 6
-                        ellipsize = TextUtils.TruncateAt.END
-                    },
-                )
-            } else {
-                card.addView(View(a11y), LinearLayout.LayoutParams(1, px(10)))
-            }
-
-            if (isInputMode) {
-                val input = EditText(a11y).apply {
-                    hint = "Type response…"
-                    setHintTextColor(0xFF646474.toInt())
-                    setTextColor(0xFFF4F4F7.toInt())
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    inputType = InputType.TYPE_CLASS_TEXT
-                    setPadding(px(12), px(10), px(12), px(10))
-                    background = GradientDrawable().apply {
-                        setColor(0xFF0D0D11.toInt())
-                        cornerRadius = 12f * dp
-                        setStroke(hairlinePx, 0x22FFFFFF)
-                    }
-                }
-                card.addView(
-                    input,
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = px(10) },
-                )
-                val submitRow = LinearLayout(a11y).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                }
-                val sendChip = buildOverlayChip(a11y, "Send", primary = true, dp = dp) { v ->
-                    AatoHaptics.confirm(v)
-                    val txt = input.text?.toString()?.trim().orEmpty()
-                    resolvePendingAsk(askId, txt.ifBlank { "Approved" }, approveAction = true)
-                }
-                val cancelChip = buildOverlayChip(a11y, "Cancel", primary = false, dp = dp) { v ->
-                    AatoHaptics.tick(v)
-                    resolvePendingAsk(askId, "Cancelled by user", approveAction = false)
-                }
-                submitRow.addView(sendChip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                submitRow.addView(
-                    cancelChip,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = px(8) },
-                )
-                card.addView(submitRow)
-            } else {
-                val rows = choices.chunked(2)
-                rows.forEachIndexed { rowIndex, rowItems ->
-                    val btnRow = LinearLayout(a11y).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                    }
-                    rowItems.forEachIndexed { idx, label ->
-                        val isPrimary = rowIndex == 0 && idx == 0
-                        val chip = buildOverlayChip(a11y, label, primary = isPrimary, dp = dp) { v ->
-                            if (isPrimary) AatoHaptics.confirm(v) else AatoHaptics.tick(v)
-                            val approve = isPrimary || isApprovalLabel(label)
-                            val response = if (isTakeover && label.equals("Continue", ignoreCase = true)) {
-                                "Done — continue from the current screen."
-                            } else {
-                                label
-                            }
-                            resolvePendingAsk(askId, response, approveAction = approve)
-                        }
-                        btnRow.addView(
-                            chip,
-                            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                                if (idx > 0) marginStart = px(8)
-                            },
-                        )
-                    }
-                    card.addView(
-                        btnRow,
-                        LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply {
-                            if (rowIndex > 0) topMargin = px(8)
-                        },
-                    )
-                }
-            }
-
-            wrap.addView(card)
-
-            val flags = if (isInputMode) {
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            } else {
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                flags,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = if (isTakeover) Gravity.TOP else Gravity.BOTTOM
-                y = px(if (isTakeover) 42 else 28)
-            }
-
-            runCatching {
-                wm.addView(wrap, lp)
-                activeAskOverlayView = wrap
-            }.onFailure {
-                postAskNotification(askId, mode, title, body, choices)
-            }
-        }
-        return true
-    }
-
-    private fun buildOverlayChip(
-        ctx: Context,
-        label: String,
-        primary: Boolean,
-        dp: Float,
-        onClick: (View) -> Unit,
-    ): TextView = TextView(ctx).apply {
-        text = label
-        setTextColor(if (primary) 0xFF09090B.toInt() else 0xFFF2F2F7.toInt())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        typeface = Typeface.create("sans-serif-medium", if (primary) Typeface.BOLD else Typeface.NORMAL)
-        gravity = Gravity.CENTER
-        maxLines = 2
-        setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
-        background = GradientDrawable().apply {
-            setColor(if (primary) 0xFFF4F4F6.toInt() else 0xFF262630.toInt())
-            cornerRadius = 99f * dp
-        }
-        setOnClickListener(onClick)
-    }
-
-    private fun dismissAskOverlay() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            dismissAskOverlayOnMain()
-        } else {
-            mainHandler.post { dismissAskOverlayOnMain() }
-        }
-    }
-
-    private fun dismissAskOverlayOnMain() {
-        val view = activeAskOverlayView ?: return
-        activeAskOverlayView = null
-        val a11y = AatoAccessibilityService.instance
-        val wm = runCatching {
-            (a11y ?: this).getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        }.getOrNull()
-        if (view.isAttachedToWindow) {
-            runCatching { wm?.removeViewImmediate(view) }
-        }
-    }
 
     private fun postAskNotification(
         askId: String,

@@ -1,13 +1,8 @@
 package page.sharath.aato.ui
 
-import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -22,7 +17,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,7 +66,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -83,9 +76,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.ProviderClient
-import page.sharath.aato.service.AatoAccessibilityService
-import page.sharath.aato.service.AatoControlManager
-import page.sharath.aato.service.AatoNotificationListener
+import page.sharath.aato.service.AatoShadeController
+import page.sharath.aato.service.ShizukuControlClient
+import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTypography
@@ -111,9 +104,9 @@ private fun defaultModelHint(provider: String): String = when (provider) {
 }
 
 /**
- * Streamlined 2-step Expressive onboarding:
+ * Ultra-clear 2-step Shizuku-first Onboarding:
  * 1. Connect your model (provider + key + live test)
- * 2. Give Aato hands (Accessibility + optional local senses + 1-tap launch)
+ * 2. Connect Shizuku (live-checked 3-step checklist — zero Accessibility, zero SMS, agent-guided option)
  */
 @Composable
 fun OnboardingScreen(
@@ -129,54 +122,31 @@ fun OnboardingScreen(
     val app = AatoApp.instance
 
     val prefsVersion by app.prefs.version.collectAsState()
-    val a11yReady by AatoAccessibilityService.connected.collectAsState()
-    val notifListenerConnected by AatoNotificationListener.connected.collectAsState()
-    var notifAccessGranted by remember {
-        mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
-    }
-    val notifListenerReady = notifListenerConnected || notifAccessGranted
+    var shizukuStatus by remember { mutableStateOf(ShizukuGrantHelper.status(ctx)) }
+    var shizukuReady by remember { mutableStateOf(ShizukuControlClient.isReady()) }
+    var shizukuBusy by remember { mutableStateOf(false) }
+    var shizukuFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     val selectedProvider = remember(prefsVersion) { app.prefs.provider }
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey(selectedProvider).isNotBlank() }
 
-    var step by remember(isReplay) { mutableIntStateOf(if (isReplay) 0 else if (hasKey && !a11yReady) 1 else 0) }
+    var step by remember(isReplay) {
+        mutableIntStateOf(if (isReplay) 0 else if (hasKey && !shizukuReady) 1 else 0)
+    }
     var verifying by remember { mutableStateOf(false) }
 
-    var permRefreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                permRefreshTick++
-                notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
+                shizukuStatus = ShizukuGrantHelper.status(ctx)
+                shizukuReady = ShizukuControlClient.isReady()
+                if (shizukuReady) {
+                    AatoShadeController.sync(ctx)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val calAndContactsGranted = remember(permRefreshTick) {
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-    }
-    val smsGranted = remember(permRefreshTick) {
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
-    }
-
-    val calContactsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
-        app.prefs.calendarEnabled = result[Manifest.permission.READ_CALENDAR] == true
-        app.prefs.contactsEnabled = result[Manifest.permission.READ_CONTACTS] == true
-        if (result.values.any { it }) AatoHaptics.confirm(view)
-        permRefreshTick++
-    }
-
-    val smsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        app.prefs.smsEnabled = granted
-        if (granted) AatoHaptics.confirm(view)
-        permRefreshTick++
     }
 
     Column(
@@ -188,7 +158,7 @@ fun OnboardingScreen(
             .imePadding()
             .padding(horizontal = 22.dp),
     ) {
-        // Minimal top navigation chrome (back + 2-segment progress + Skip)
+        // Minimal top navigation bar (back + 2-step indicator + Skip)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -299,7 +269,7 @@ fun OnboardingScreen(
                             result.onSuccess { msg ->
                                 onStatus(true, msg.replace(" (", " · ").removeSuffix(")"))
                                 AatoHaptics.confirm(view)
-                                delay(480L)
+                                delay(420L)
                                 step = 1
                             }.onFailure { err ->
                                 onStatus(false, err.message?.take(140) ?: "Connection failed.")
@@ -317,61 +287,52 @@ fun OnboardingScreen(
                     },
                 )
             } else {
-                HandsAndLaunchStep(
+                ConnectShizukuStep(
                     isReplay = isReplay,
-                    a11yReady = a11yReady,
-                    notifListenerReady = notifListenerReady,
-                    notificationsEnabled = app.prefs.notificationsEnabled,
-                    calAndContactsGranted = calAndContactsGranted,
-                    calendarEnabled = app.prefs.calendarEnabled && app.prefs.contactsEnabled,
-                    smsGranted = smsGranted,
-                    smsEnabled = app.prefs.smsEnabled,
-                    onOpenAccessibility = {
-                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
-                    },
-                    onOpenAppInfo = {
-                        ctx.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${ctx.packageName}"),
-                            ),
-                        )
-                    },
-                    onToggleNotifications = {
-                        if (!notifListenerReady) {
-                            app.prefs.notificationsEnabled = true
-                            onRequestNotifPermission()
-                            AatoControlManager.openNotificationListenerSettingsForAato(ctx)
-                        } else {
-                            app.prefs.notificationsEnabled = !app.prefs.notificationsEnabled
-                        }
-                    },
-                    onToggleCalContacts = {
-                        if (!calAndContactsGranted) {
-                            calContactsLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_CALENDAR,
-                                    Manifest.permission.READ_CONTACTS,
+                    shizukuStatus = shizukuStatus,
+                    shizukuReady = shizukuReady,
+                    shizukuBusy = shizukuBusy,
+                    shizukuFeedback = shizukuFeedback,
+                    onInstallShizuku = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://shizuku.rikka.app/download/"),
                                 ),
                             )
-                        } else {
-                            val next = !(app.prefs.calendarEnabled && app.prefs.contactsEnabled)
-                            app.prefs.calendarEnabled = next
-                            app.prefs.contactsEnabled = next
                         }
                     },
-                    onToggleSms = {
-                        if (!smsGranted) {
-                            smsLauncher.launch(Manifest.permission.READ_SMS)
-                        } else {
-                            app.prefs.smsEnabled = !app.prefs.smsEnabled
+                    onOpenShizuku = {
+                        ctx.packageManager.getLaunchIntentForPackage(ShizukuGrantHelper.SHIZUKU_PKG)
+                            ?.let { ctx.startActivity(it) }
+                    },
+                    onConnectShizuku = {
+                        shizukuBusy = true
+                        shizukuFeedback = null
+                        onRequestNotifPermission()
+                        ShizukuGrantHelper.connectShizuku(ctx) { ok, msg ->
+                            shizukuBusy = false
+                            shizukuFeedback = ok to msg
+                            shizukuStatus = ShizukuGrantHelper.status(ctx)
+                            shizukuReady = ShizukuControlClient.isReady()
+                            if (ok) {
+                                AatoShadeController.sync(ctx)
+                                AatoHaptics.confirm(view)
+                            } else {
+                                AatoHaptics.reject(view)
+                            }
                         }
                     },
                     onLaunchChat = {
+                        onRequestNotifPermission()
+                        AatoShadeController.sync(ctx)
                         AatoHaptics.confirm(view)
                         onComplete()
                     },
                     onRunStarter = { prompt ->
+                        onRequestNotifPermission()
+                        AatoShadeController.sync(ctx)
                         AatoHaptics.confirm(view)
                         onRunDemoPrompt(prompt)
                     },
@@ -410,13 +371,12 @@ private fun ConnectModelStep(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Left-aligned editorial hero (brand mark + display headline)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AatoOrb(
                     running = verifying,
                     needsYou = false,
                     ready = apiKey.isNotBlank(),
-                    size = 56.dp,
+                    size = 54.dp,
                 )
                 Text(
                     text = "Meet Aato.",
@@ -426,13 +386,12 @@ private fun ConnectModelStep(
                     color = AatoColors.Ink,
                 )
                 Text(
-                    text = "Your phone, on autopilot. Bring your own API key — encrypted locally in Android Keystore, zero cloud middleman.",
+                    text = "Your phone, on autopilot. Bring your own API key — encrypted locally on-device, zero telemetry.",
                     style = AatoTypography.bodyMedium,
                     color = AatoColors.SubInk,
                 )
             }
 
-            // Expressive horizontal provider selector (G2 squircles, borderless tonal contrast)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier
@@ -474,7 +433,6 @@ private fun ConnectModelStep(
                 )
             }
 
-            // Key Input Card (G2 Large Squircle, clean tonal layering)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -599,9 +557,7 @@ private fun ConnectModelStep(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (verifyOk == true) {
-                            CheckIcon(color = AatoColors.Emerald, size = 14.dp)
-                        }
+                        if (verifyOk == true) CheckIcon(color = AatoColors.Emerald, size = 14.dp)
                         Text(
                             text = verifyMsg,
                             style = AatoTypography.bodySmall,
@@ -615,7 +571,6 @@ private fun ConnectModelStep(
             }
         }
 
-        // Bottom Expressive CTA
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -667,29 +622,20 @@ private fun ConnectModelStep(
 }
 
 @Composable
-private fun HandsAndLaunchStep(
+private fun ConnectShizukuStep(
     isReplay: Boolean,
-    a11yReady: Boolean,
-    notifListenerReady: Boolean,
-    notificationsEnabled: Boolean,
-    calAndContactsGranted: Boolean,
-    calendarEnabled: Boolean,
-    smsGranted: Boolean,
-    smsEnabled: Boolean,
-    onOpenAccessibility: () -> Unit,
-    onOpenAppInfo: () -> Unit,
-    onToggleNotifications: () -> Unit,
-    onToggleCalContacts: () -> Unit,
-    onToggleSms: () -> Unit,
+    shizukuStatus: ShizukuGrantHelper.Status,
+    shizukuReady: Boolean,
+    shizukuBusy: Boolean,
+    shizukuFeedback: Pair<Boolean, String>?,
+    onInstallShizuku: () -> Unit,
+    onOpenShizuku: () -> Unit,
+    onConnectShizuku: () -> Unit,
     onLaunchChat: () -> Unit,
     onRunStarter: (String) -> Unit,
 ) {
-    val view = LocalView.current
-    var showRestrictedHelp by remember { mutableStateOf(false) }
-
-    LaunchedEffect(a11yReady) {
-        if (a11yReady) AatoHaptics.confirm(view)
-    }
+    val installed = shizukuStatus != ShizukuGrantHelper.Status.NOT_INSTALLED
+    val running = shizukuStatus == ShizukuGrantHelper.Status.READY
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -699,154 +645,120 @@ private fun HandsAndLaunchStep(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (a11yReady) "You're ready to roll." else "Give Aato hands.",
+                    text = if (shizukuReady) "You're all set." else "Connect Shizuku.",
                     style = AatoTypography.displaySmall,
-                    fontSize = 30.sp,
-                    lineHeight = 35.sp,
+                    fontSize = 32.sp,
+                    lineHeight = 36.sp,
                     color = AatoColors.Ink,
                 )
                 Text(
-                    text = if (a11yReady) {
-                        "Screen control is live. Press Volume Down anytime to immediately halt Aato."
+                    text = if (shizukuReady) {
+                        "Zero Accessibility needed — safe with GPay and banking apps. Your live dock is ready in the notification shade."
                     } else {
-                        "Enable Aato Control in Android Accessibility so it can inspect apps and tap for you. Passwords are always masked."
+                        "Aato controls apps cleanly via Shizuku with zero Accessibility Service, so GPay and banking apps stay happy."
                     },
                     style = AatoTypography.bodyMedium,
                     color = AatoColors.SubInk,
                 )
             }
 
-            // Screen Control Primary Card
+            // Live 3-step checklist card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .boneSurface(
                         shape = AatoShapes.Large,
-                        background = if (a11yReady) AatoColors.EmeraldTint else AatoColors.Surface,
+                        background = if (shizukuReady) AatoColors.EmeraldTint else AatoColors.Surface,
                     )
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Screen Control",
-                            style = AatoTypography.titleMedium,
-                            color = AatoColors.Ink,
-                        )
-                        Text(
-                            text = if (a11yReady) "Active · Volume Down kills anytime" else "Required to navigate apps",
-                            style = AatoTypography.bodySmall,
-                            color = if (a11yReady) AatoColors.Emerald else AatoColors.SubInk,
-                        )
-                    }
-                    if (a11yReady) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(AatoColors.Emerald),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CheckIcon(color = Color.White, size = 16.dp)
-                        }
-                    }
-                }
+                ShizukuCheckRow(
+                    number = "1",
+                    title = "Install Shizuku",
+                    subtitle = if (installed) "Installed" else "Free open-source helper from RikkaApps",
+                    done = installed,
+                )
+                AatoHairlineDivider(startInset = 36.dp, endInset = 0.dp)
+                ShizukuCheckRow(
+                    number = "2",
+                    title = "Start Shizuku",
+                    subtitle = if (running) {
+                        "Service is running"
+                    } else {
+                        "Open Shizuku → Start via Wireless Debugging"
+                    },
+                    done = running,
+                )
+                AatoHairlineDivider(startInset = 36.dp, endInset = 0.dp)
+                ShizukuCheckRow(
+                    number = "3",
+                    title = "Allow Aato",
+                    subtitle = if (shizukuReady) {
+                        "Connected · Shade dock active"
+                    } else {
+                        "Tap Connect below and choose Allow all the time"
+                    },
+                    done = shizukuReady,
+                )
 
-                if (!a11yReady) {
-                    AatoPrimaryButton(
-                        onClick = onOpenAccessibility,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 48.dp,
-                    ) {
-                        Text(
-                            text = "Open Accessibility Settings",
-                            style = AatoTypography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Text(
-                        text = if (showRestrictedHelp) "Hide sideload help" else "Grayed out on Android 15+? Allow restricted settings",
-                        style = AatoTypography.labelMedium,
-                        color = AatoColors.SubInk,
-                        modifier = Modifier
-                            .clip(AatoShapes.ExtraSmall)
-                            .clickable { showRestrictedHelp = !showRestrictedHelp }
-                            .padding(vertical = 4.dp),
-                    )
-                    AnimatedVisibility(visible = showRestrictedHelp) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .boneSurface(shape = AatoShapes.Small, background = AatoColors.SurfaceRaised)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Open App Info → tap ⋮ (top right) → Allow restricted settings, then return to Accessibility.",
-                                style = AatoTypography.bodySmall,
-                                color = AatoColors.SubInk,
-                            )
-                            AatoTonalButton(
-                                onClick = onOpenAppInfo,
-                                height = 40.dp,
-                                containerColor = AatoColors.Surface,
+                if (!shizukuReady) {
+                    Spacer(Modifier.height(2.dp))
+                    when {
+                        !installed -> {
+                            AatoPrimaryButton(
+                                onClick = onInstallShizuku,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 48.dp,
                             ) {
-                                Text("Open App Info", style = AatoTypography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Get Shizuku", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        !running -> {
+                            AatoPrimaryButton(
+                                onClick = onOpenShizuku,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 48.dp,
+                            ) {
+                                Text("Open Shizuku", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        else -> {
+                            AatoPrimaryButton(
+                                onClick = onConnectShizuku,
+                                enabled = !shizukuBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("aato_onboarding_connect_shizuku"),
+                                height = 48.dp,
+                            ) {
+                                Text(
+                                    text = if (shizukuBusy) "Connecting…" else "Connect Shizuku",
+                                    style = AatoTypography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
                 }
+
+                shizukuFeedback?.let { (ok, msg) ->
+                    Text(
+                        text = msg,
+                        style = AatoTypography.bodySmall,
+                        color = if (ok) AatoColors.Emerald else AatoColors.Amber,
+                    )
+                }
             }
 
-            // Optional Local Context Connectors (non-blocking, crisp Material 3 Switches)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .boneSurface(shape = AatoShapes.Large, background = AatoColors.Surface)
-                    .padding(vertical = 6.dp),
-            ) {
-                Text(
-                    text = "Optional local context",
-                    style = AatoTypography.labelMedium,
-                    color = AatoColors.Muted,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                )
-                OnboardingSenseRow(
-                    title = "Notifications",
-                    subtitle = "Receipts, bookings & deliveries",
-                    checked = notifListenerReady && notificationsEnabled,
-                    onToggle = onToggleNotifications,
-                )
-                AatoHairlineDivider(startInset = 18.dp, endInset = 18.dp)
-                OnboardingSenseRow(
-                    title = "Calendar & Contacts",
-                    subtitle = "Schedule & people lookup",
-                    checked = calAndContactsGranted && calendarEnabled,
-                    onToggle = onToggleCalContacts,
-                )
-                AatoHairlineDivider(startInset = 18.dp, endInset = 18.dp)
-                OnboardingSenseRow(
-                    title = "SMS",
-                    subtitle = "Read receipts & travel codes locally",
-                    checked = smsGranted && smsEnabled,
-                    onToggle = onToggleSms,
-                )
-            }
-
-            // Instant Starter Prompts once ready
-            if (a11yReady) {
+            if (shizukuReady) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Try a live run",
+                        text = "Try your first run",
                         style = AatoTypography.labelMedium,
                         color = AatoColors.Muted,
                     )
@@ -859,7 +771,7 @@ private fun HandsAndLaunchStep(
                                 .weight(1f)
                                 .boneSurface(shape = ContinuousRoundedRectangle(18.dp), background = AatoColors.Surface)
                                 .aatoPress(pressedScale = 0.96f, haptic = true) {
-                                    onRunStarter("Open Settings and check my battery level and storage usage.")
+                                    onRunStarter("Open Settings and check my battery level and free storage.")
                                 }
                                 .padding(14.dp),
                         ) {
@@ -873,13 +785,13 @@ private fun HandsAndLaunchStep(
                                 .weight(1f)
                                 .boneSurface(shape = ContinuousRoundedRectangle(18.dp), background = AatoColors.Surface)
                                 .aatoPress(pressedScale = 0.96f, haptic = true) {
-                                    onRunStarter("Summarize my recent notifications and upcoming calendar events.")
+                                    onRunStarter("Walk me through what you can do and check which permissions or connectors would be helpful to turn on.")
                                 }
                                 .padding(14.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Daily brief", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold, color = AatoColors.Ink)
-                                Text("Scan alerts & calendar", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
+                                Text("Guided tour", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold, color = AatoColors.Ink)
+                                Text("Let Aato set things up", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
                             }
                         }
                     }
@@ -887,21 +799,24 @@ private fun HandsAndLaunchStep(
             }
         }
 
-        // Bottom Launch CTA
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AatoPrimaryButton(
                 onClick = onLaunchChat,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("aato_onboarding_launch_btn"),
             ) {
                 Text(
                     text = when {
-                        isReplay && a11yReady -> "Done"
-                        a11yReady -> "Start chatting"
-                        else -> "Finish later & open chat"
+                        isReplay && shizukuReady -> "Done"
+                        shizukuReady -> "Start chatting"
+                        else -> "Open chat — Aato can guide me"
                     },
                     style = AatoTypography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
@@ -912,34 +827,46 @@ private fun HandsAndLaunchStep(
 }
 
 @Composable
-private fun OnboardingSenseRow(
+private fun ShizukuCheckRow(
+    number: String,
     title: String,
     subtitle: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
+    done: Boolean,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(if (done) AatoColors.Emerald else AatoColors.SurfaceRaised),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (done) {
+                CheckIcon(color = Color.White, size = 13.dp)
+            } else {
+                Text(
+                    text = number,
+                    style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = AatoColors.SubInk,
+                )
+            }
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = AatoTypography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                style = AatoTypography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = AatoColors.Ink,
             )
             Text(
                 text = subtitle,
                 style = AatoTypography.bodySmall,
-                color = AatoColors.SubInk,
+                color = if (done) AatoColors.Emerald else AatoColors.SubInk,
             )
         }
-        AatoToggle(checked = checked, onToggle = onToggle)
     }
 }
 
