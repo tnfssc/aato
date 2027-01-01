@@ -55,7 +55,7 @@ class StructuralUiSettleTest {
             sleepMs = { dt -> clockMs += dt },
             observe = {
                 when {
-                    // 0..750ms: still on Aato / launcher while process starts
+                    // 0..750ms: still on aato / launcher while process starts
                     clockMs < 750L -> StructuralUiSettle.DigestObservation(
                         digest = "aato_chat",
                         packageName = "page.sharath.aato",

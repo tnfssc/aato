@@ -271,7 +271,7 @@ class AsrClient(
         val reqBuilder = Request.Builder()
             .url(url)
             .post(multipart)
-            .header("User-Agent", "Aato/1.6")
+            .header("User-Agent", "aato/1.6")
         if (config.apiKey.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
         }
@@ -370,7 +370,7 @@ class AsrClient(
             .url(OPENAI_REALTIME_WS_URL)
             .header("Authorization", "Bearer ${config.apiKey.trim()}")
             .header("OpenAI-Beta", "realtime=v1")
-            .header("User-Agent", "Aato/1.6")
+            .header("User-Agent", "aato/1.6")
             .build()
 
         val ws = httpClient.newWebSocket(
@@ -544,7 +544,7 @@ class AsrClient(
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Token ${config.apiKey.trim()}")
-            .header("User-Agent", "Aato/1.6")
+            .header("User-Agent", "aato/1.6")
             .build()
 
         val ws = httpClient.newWebSocket(

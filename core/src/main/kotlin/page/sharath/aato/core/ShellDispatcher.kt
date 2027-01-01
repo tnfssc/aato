@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Contract for executing shell commands inside Aato's sandbox rooted at `/memory`.
+ * Contract for executing shell commands inside aato's sandbox rooted at `/memory`.
  */
 interface SandboxExecutor {
     data class ExecResult(

@@ -445,7 +445,7 @@ fun AatoSegmentedControl(
 }
 
 /**
- * Native Material 3 Expressive Switch calibrated to Aato's Obsidian / Alabaster accent palette
+ * Native Material 3 Expressive Switch calibrated to aato's Obsidian / Alabaster accent palette
  * with haptic confirmation on toggle.
  */
 @Composable
@@ -476,7 +476,7 @@ fun AatoToggle(
 }
 
 /**
- * Subtle 0.75dp inset row divider matching Aato's hairline hierarchy.
+ * Subtle 0.75dp inset row divider matching aato's hairline hierarchy.
  */
 @Composable
 fun AatoHairlineDivider(

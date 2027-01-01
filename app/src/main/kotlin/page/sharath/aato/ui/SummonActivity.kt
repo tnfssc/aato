@@ -472,7 +472,7 @@ class SummonActivity : ComponentActivity() {
                                             text = when {
                                                 encodingImage -> "Preparing shared image…"
                                                 sharedImageUri != null -> "Image attached"
-                                                else -> "Aato"
+                                                else -> "aato"
                                             },
                                             style = AatoTypography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
@@ -568,7 +568,7 @@ class SummonActivity : ComponentActivity() {
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = "Open Aato",
+                                        text = "Open aato",
                                         style = AatoTypography.labelLarge,
                                         color = AatoColors.Ink,
                                     )

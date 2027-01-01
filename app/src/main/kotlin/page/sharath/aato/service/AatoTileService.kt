@@ -9,7 +9,7 @@ import android.service.quicksettings.TileService
 import page.sharath.aato.AatoApp
 import page.sharath.aato.ui.SummonActivity
 
-/** Quick Settings tile that opens Aato's translucent command sheet right over any app. */
+/** Quick Settings tile that opens aato's translucent command sheet right over any app. */
 class AatoTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()

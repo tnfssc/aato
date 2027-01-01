@@ -48,6 +48,7 @@ class AatoVoiceController(
     private val onStateChanged: (Boolean) -> Unit = {},
     private val onError: (String) -> Unit = {},
     private val onStatus: (String) -> Unit = {},
+    private val onMicChanged: (label: String, isBluetooth: Boolean, isExternal: Boolean) -> Unit = { _, _, _ -> },
     private val mode: Mode = Mode.SINGLE_UTTERANCE,
 ) {
     enum class Mode {
@@ -124,6 +125,10 @@ class AatoVoiceController(
 
     private fun emitStatus(status: String) {
         runOnMain { if (!destroyed) onStatus(status) }
+    }
+
+    private fun emitMicChanged(label: String, isBluetooth: Boolean, isExternal: Boolean) {
+        runOnMain { if (!destroyed) onMicChanged(label, isBluetooth, isExternal) }
     }
 
     private fun emitError(message: String) {
@@ -634,6 +639,7 @@ class AatoVoiceController(
     private fun startAudioCaptureLoop(
         gen: Int,
         frameSize: Int = 320,
+        forceSkipBluetooth: Boolean = false,
         onFrame: (samples: ShortArray, readCount: Int, rmsNormalized: Float) -> Unit,
     ): Boolean {
         val sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE
@@ -657,17 +663,23 @@ class AatoVoiceController(
                 var recorder: AudioRecord? = null
                 var aec: AcousticEchoCanceler? = null
                 var ns: NoiseSuppressor? = null
+                var fallbackToBuiltIn = false
                 try {
                     val peek = AudioInputRouter.peekSelection(appContext, micPref)
-                    if (peek.useCommunicationRoute) {
+                    if (!forceSkipBluetooth && peek.useCommunicationRoute) {
                         emitStatus("Connecting ${peek.displayLabel}…")
                     }
 
-                    route = AudioInputRouter.acquireRoute(appContext, micPref)
+                    route = AudioInputRouter.acquireRoute(
+                        ctx = appContext,
+                        preference = micPref,
+                        forceSkipBluetooth = forceSkipBluetooth,
+                    )
                     if (!recordingActive.get() || destroyed || sessionGen.get() != gen) {
                         return@Thread
                     }
                     activeRoute = route
+                    emitMicChanged(route.displayLabel, route.isBluetoothRoute, route.isExternalDevice)
 
                     fun openRecorder(source: Int): AudioRecord? = runCatching {
                         AudioRecord.Builder()
@@ -706,21 +718,24 @@ class AatoVoiceController(
 
                     activeRecorder = rec
 
-                    // Attach hardware echo cancellation & noise suppression when supported by device DSP
-                    aec = runCatching {
-                        if (AcousticEchoCanceler.isAvailable()) {
-                            AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
-                    ns = runCatching {
-                        if (NoiseSuppressor.isAvailable()) {
-                            NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
+                    // Attach hardware echo cancellation & noise suppression on local/wired mics.
+                    // Skip redundant software DSP on Bluetooth routes where headset DSP + VOICE_COMMUNICATION handles it.
+                    if (!route.isBluetoothRoute) {
+                        aec = runCatching {
+                            if (AcousticEchoCanceler.isAvailable()) {
+                                AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                        ns = runCatching {
+                            if (NoiseSuppressor.isAvailable()) {
+                                NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                    }
 
                     rec.startRecording()
 
@@ -728,7 +743,7 @@ class AatoVoiceController(
                     val routedType = runCatching { rec.routedDevice?.type }.getOrNull()
                     Log.i(
                         "AatoVoice",
-                        "Recording active: target=${route.displayLabel} (comm=${route.communicationRouteActive}), routed=$routedName (type=$routedType)",
+                        "Recording active: target=${route.displayLabel} (voiceCall=${route.voiceCallModeActive}, bt=${route.isBluetoothRoute}), routed=$routedName (type=$routedType)",
                     )
                     if (route.isExternalDevice) {
                         emitStatus("Mic · ${route.displayLabel}")
@@ -743,6 +758,10 @@ class AatoVoiceController(
                     }
 
                     val frameBuf = ShortArray(frameSize)
+                    var sawNonZeroPcm = false
+                    var zeroOnlySamples = 0
+                    val deadBtZeroLimitSamples = sampleRate * 5 / 2 // 2.5 seconds of literal all-zero PCM
+
                     while (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
                         var offset = 0
                         var failed = false
@@ -757,6 +776,25 @@ class AatoVoiceController(
                         }
                         if (failed) break
                         if (offset > 0) {
+                            if (!sawNonZeroPcm && route.isBluetoothRoute) {
+                                var nonZero = false
+                                for (i in 0 until offset) {
+                                    if (frameBuf[i].toInt() != 0) {
+                                        nonZero = true
+                                        break
+                                    }
+                                }
+                                if (nonZero) {
+                                    sawNonZeroPcm = true
+                                } else {
+                                    zeroOnlySamples += offset
+                                    if (zeroOnlySamples >= deadBtZeroLimitSamples) {
+                                        Log.w("AatoVoice", "Bluetooth mic delivered 2.5s of pure digital zeros; falling back to built-in mic")
+                                        fallbackToBuiltIn = true
+                                        break
+                                    }
+                                }
+                            }
                             val rmsNorm = SpeechAudioUtil.computeNormalizedRms(frameBuf, offset)
                             onFrame(frameBuf, offset, rmsNorm)
                         }
@@ -779,7 +817,16 @@ class AatoVoiceController(
                     runCatching { recorder?.release() }
                     if (activeRoute === route) activeRoute = null
                     AudioInputRouter.releaseRoute(appContext, route)
-                    if (sessionGen.get() == gen) {
+                    if (fallbackToBuiltIn && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                        emitMicChanged("Built-in mic", false, false)
+                        emitStatus("Mic · Built-in mic")
+                        startAudioCaptureLoop(
+                            gen = gen,
+                            frameSize = frameSize,
+                            forceSkipBluetooth = true,
+                            onFrame = onFrame,
+                        )
+                    } else if (sessionGen.get() == gen) {
                         recordingActive.set(false)
                         runOnMain { onRms(0f) }
                         setListeningState(false)
@@ -869,7 +916,10 @@ class AatoVoiceController(
                     val isLiveSession = mode == Mode.CONTINUOUS_LIVE && curGen > 0 && sessionGen.get() == curGen
                     if (sysSuppressNextClientError && error == SpeechRecognizer.ERROR_CLIENT) {
                         sysSuppressNextClientError = false
-                        if (!isLiveSession) setListeningState(false)
+                        if (!isLiveSession) {
+                            releaseSystemRouteIfCurrent()
+                            setListeningState(false)
+                        }
                         return
                     }
                     sysSuppressNextClientError = false
@@ -883,6 +933,7 @@ class AatoVoiceController(
                             scheduleContinuousRestart(220L)
                             return
                         }
+                        releaseSystemRouteIfCurrent()
                         setListeningState(false)
                         return
                     }
@@ -898,6 +949,7 @@ class AatoVoiceController(
                         scheduleContinuousRestart(backoff)
                         return
                     }
+                    releaseSystemRouteIfCurrent()
                     setListeningState(false)
                     onError(mapSystemError(error))
                 }
@@ -918,6 +970,7 @@ class AatoVoiceController(
                     if (mode == Mode.CONTINUOUS_LIVE && curGen > 0 && sessionGen.get() == curGen) {
                         scheduleContinuousRestart(220L)
                     } else {
+                        releaseSystemRouteIfCurrent()
                         setListeningState(false)
                     }
                 }
@@ -951,6 +1004,12 @@ class AatoVoiceController(
         runCatching { sysRecognizer?.startListening(buildSystemIntent()) }
     }
 
+    private fun releaseSystemRouteIfCurrent() {
+        val route = activeRoute ?: return
+        activeRoute = null
+        AudioInputRouter.releaseRoute(appContext, route)
+    }
+
     private fun startSystemRecognizer(gen: Int): Boolean {
         val available = SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ||
             SpeechRecognizer.isRecognitionAvailable(appContext)
@@ -958,27 +1017,51 @@ class AatoVoiceController(
             emitError("Speech recognition unavailable")
             return false
         }
-        var started = true
-        runOnMain {
-            activeSysGen = gen
-            val sr = ensureSystemRecognizerOnMain()
-            if (sr == null) {
-                started = false
-                onError("Speech recognition unavailable")
-                return@runOnMain
-            }
-            sysLastPartial = ""
-            sysSuppressNextClientError = false
-            setListeningState(true)
-            runCatching {
-                sr.startListening(buildSystemIntent())
-            }.onFailure { t ->
-                started = false
-                setListeningState(false)
-                onError(t.message ?: "Failed to start microphone")
-            }
-        }
-        return started
+        val micPref = AatoApp.instance.prefs.asrMicDevice
+        setListeningState(true)
+        emitStatus("Connecting mic…")
+
+        Thread(
+            {
+                val route = runCatching { AudioInputRouter.acquireRoute(appContext, micPref) }.getOrNull()
+                if (destroyed || sessionGen.get() != gen) {
+                    AudioInputRouter.releaseRoute(appContext, route)
+                    return@Thread
+                }
+                activeRoute = route
+                if (route != null) {
+                    emitMicChanged(route.displayLabel, route.isBluetoothRoute, route.isExternalDevice)
+                }
+                runOnMain {
+                    if (destroyed || sessionGen.get() != gen) {
+                        releaseSystemRouteIfCurrent()
+                        return@runOnMain
+                    }
+                    activeSysGen = gen
+                    val sr = ensureSystemRecognizerOnMain()
+                    if (sr == null) {
+                        releaseSystemRouteIfCurrent()
+                        setListeningState(false)
+                        onError("Speech recognition unavailable")
+                        return@runOnMain
+                    }
+                    sysLastPartial = ""
+                    sysSuppressNextClientError = false
+                    if (route != null && route.isExternalDevice) {
+                        emitStatus("Mic · ${route.displayLabel}")
+                    }
+                    runCatching {
+                        sr.startListening(buildSystemIntent())
+                    }.onFailure { t ->
+                        releaseSystemRouteIfCurrent()
+                        setListeningState(false)
+                        onError(t.message ?: "Failed to start microphone")
+                    }
+                }
+            },
+            "aato-sys-mic-route-$gen",
+        ).start()
+        return true
     }
 
     private fun mapSystemError(error: Int): String = when (error) {

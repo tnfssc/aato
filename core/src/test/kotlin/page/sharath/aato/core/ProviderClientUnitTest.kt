@@ -71,7 +71,7 @@ class ProviderClientUnitTest {
     )
 
     private fun sampleMessages(): JSONArray = JSONArray()
-        .put(JSONObject().put("role", "system").put("content", "You are Aato."))
+        .put(JSONObject().put("role", "system").put("content", "You are aato."))
         .put(JSONObject().put("role", "user").put("content", "Check battery"))
 
     private fun sampleTools(): JSONArray = JSONArray().put(
@@ -96,7 +96,7 @@ class ProviderClientUnitTest {
     fun geminiContentsMergesConsecutiveUserAndToolTurnsAndPreservesThoughtSignature() {
         val client = ProviderClient()
         val msgs = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", "You are Aato."))
+            .put(JSONObject().put("role", "system").put("content", "You are aato."))
             .put(JSONObject().put("role", "user").put("content", "Take a screenshot"))
             .put(
                 JSONObject()
@@ -134,7 +134,7 @@ class ProviderClientUnitTest {
             )
 
         val (sys, contents) = client.buildGeminiContents(msgs)
-        assertEquals("You are Aato.", sys)
+        assertEquals("You are aato.", sys)
         // Must strictly alternate: user -> model -> user (merged 2 functionResponses + text + inlineData)
         assertEquals(3, contents.length())
         assertEquals("user", contents.getJSONObject(0).getString("role"))
@@ -616,7 +616,7 @@ class ProviderClientUnitTest {
         ) { baseUrl ->
             val client = ProviderClient()
             val multiTurn = JSONArray()
-                .put(JSONObject().put("role", "system").put("content", "You are Aato."))
+                .put(JSONObject().put("role", "system").put("content", "You are aato."))
                 .put(JSONObject().put("role", "user").put("content", "First request"))
                 .put(
                     JSONObject()
@@ -856,7 +856,7 @@ class ProviderClientUnitTest {
         val seenBody = AtomicReference<JSONObject>()
         val okResp = """{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":50,"completion_tokens":2,"total_tokens":52}}"""
         val historyWithReasoning = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", "You are Aato."))
+            .put(JSONObject().put("role", "system").put("content", "You are aato."))
             .put(JSONObject().put("role", "user").put("content", "Check battery"))
             .put(
                 JSONObject()

@@ -18,7 +18,7 @@ import page.sharath.aato.ui.SummonActivity
 
 /**
  * Digital Assistant role registration so holding the Power button (or assistant corner swipe)
- * summons Aato directly over whatever app is open.
+ * summons aato directly over whatever app is open.
  */
 class AatoAssistService : VoiceInteractionService() {
     companion object {
@@ -57,7 +57,7 @@ class AatoAssistSessionService : VoiceInteractionSessionService() {
 
 /**
  * Minimal RecognitionService companion required by Android's `AssistantRoleBehavior` and
- * `VoiceInteractionManagerService` so Aato qualifies as a full Digital Assistant role holder
+ * `VoiceInteractionManagerService` so aato qualifies as a full Digital Assistant role holder
  * triggered by holding the Power button.
  */
 class AatoRecognitionService : RecognitionService() {

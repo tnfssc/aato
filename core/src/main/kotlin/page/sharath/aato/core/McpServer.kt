@@ -71,7 +71,7 @@ interface McpBackend {
  * Zero Android imports and zero external HTTP dependencies.
  *
  * Exposes a single minimalist CLI tool (`cli`) that accepts one `command` string and executes it
- * through Aato's on-device CLI (`phone ...`, `data ...`, `ask ...`, `json ...`, and sandboxed
+ * through aato's on-device CLI (`phone ...`, `data ...`, `ask ...`, `json ...`, and sandboxed
  * `/memory/` shell pipelines), respecting per-capability safety toggles and returning JPEG
  * screenshots natively as MCP image blocks.
  */
@@ -92,7 +92,7 @@ class McpServer(
         private const val SSE_PING_INTERVAL_MS = 15_000L
         private const val MAX_RECENT_CALLS = 100
         private const val SERVER_INSTRUCTIONS =
-            "Aato on-device Android autonomous agent MCP server. Call the single `cli` tool with a command string " +
+            "aato on-device Android autonomous agent MCP server. Call the single `cli` tool with a command string " +
                 "(`phone snap`, `phone screenshot`, `phone tap @e1 --snap`, `phone type @e2 \"text\" --submit --snap`, " +
                 "`phone open \"Gmail\" --snap`, `data calendar`, `history list`, `history search \"...\"`, `history tools`, " +
                 "`ask --mode takeover --title \"Enter PIN\"`, or Unix pipes over /memory/)."
@@ -592,7 +592,7 @@ class McpServer(
 
         val deniedGroup = findDisallowedCapability(command, cfg)
         if (deniedGroup != null) {
-            val msg = "Command blocked in Aato MCP settings (${deniedGroup.label} is off)."
+            val msg = "Command blocked in aato MCP settings (${deniedGroup.label} is off)."
             recordCall(McpCallEvent(callId, startedAt, CLI_TOOL_NAME, summary, 0L, false, msg))
             return jsonRpcResult(id, toolOutcomeToJson(textError(msg)))
         }
@@ -639,7 +639,7 @@ class McpServer(
 
         // Ensure Accessibility Service is connected before running any `phone ...` command
         if (firstTokens.any { it == "phone" } && backend.surfaceDriver() == null) {
-            return textError("Screen control unavailable: Aato Accessibility Service is not active on the device.")
+            return textError("Screen control unavailable: aato Accessibility Service is not active on the device.")
         }
 
         val res = backend.runShell(command)
@@ -881,7 +881,7 @@ class McpServer(
                     "plus Unix pipelines (`ls`, `cat`, `grep`, `awk`, `sed`, `json count`, `json sum <field>`) rooted at `/memory/`."
             )
         }
-        val desc = "Execute an Aato CLI command string on the Android device. Supports `&&` chains and pipes; `phone screenshot` returns an image block.\n" +
+        val desc = "Execute an aato CLI command string on the Android device. Supports `&&` chains and pipes; `phone screenshot` returns an image block.\n" +
             sections.joinToString("\n")
 
         return ToolSpec(
@@ -891,7 +891,7 @@ class McpServer(
                 props = linkedMapOf(
                     "command" to prop(
                         "string",
-                        "Aato CLI command string to execute (e.g. `phone snap`, `phone open \"Gmail\" --snap`, `data calendar`, `ls /memory`).",
+                        "aato CLI command string to execute (e.g. `phone snap`, `phone open \"Gmail\" --snap`, `data calendar`, `ls /memory`).",
                     ),
                 ),
                 required = listOf("command"),

@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.sp
 import page.sharath.aato.ui.theme.AatoColors
 
 /**
- * Flat, minimal Negative-Punch geometric mark for Aato:
+ * Flat, minimal Negative-Punch geometric mark for aato:
  * two flat even-odd vector paths (warm yellow canopy arch with punched windshield + emerald lower
  * body with punched headlamp circle) on a flat matte obsidian/alabaster disc.
  *
@@ -185,7 +185,7 @@ fun AatoOrb(
 }
 
 /**
- * Alias for Aato's architectural geometric mark with ready-by-default convenience parameters.
+ * Alias for aato's architectural geometric mark with ready-by-default convenience parameters.
  */
 @Composable
 fun AatoMark(

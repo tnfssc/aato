@@ -38,7 +38,7 @@ import kotlin.math.roundToInt
  * Client-side lifecycle & RPC wrapper around [ShizukuControlService] (UID 2000 `UiAutomation`
  * Shizuku UserService).
  *
- * When enabled (`prefs.shizukuControlEnabled`), Aato controls the device entirely via Shizuku's
+ * When enabled (`prefs.shizukuControlEnabled`), aato controls the device entirely via Shizuku's
  * privileged `UiAutomation` process and NEVER enables `AatoAccessibilityService`.
  */
 object ShizukuControlClient {
@@ -83,7 +83,7 @@ object ShizukuControlClient {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    /** True when Shizuku is running and authorized for Aato. */
+    /** True when Shizuku is running and authorized for aato. */
     fun isReady(): Boolean = isShizukuPermitted()
 
     fun ensureService(ctx: Context, timeoutMs: Long = 4_500L): IShizukuControlService? {
@@ -446,7 +446,7 @@ object ShizukuControlClient {
 
     fun requireService(ctx: Context): IShizukuControlService {
         if (AatoControlManager.isDeviceLocked(ctx)) {
-            throw IllegalStateException("Device is locked — Aato does not operate on the lockscreen.")
+            throw IllegalStateException("Device is locked — aato does not operate on the lockscreen.")
         }
         return ensureService(ctx)
             ?: throw IllegalStateException(

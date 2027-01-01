@@ -135,7 +135,7 @@ class AsrCoreTest {
         assertEquals("", UtteranceFilter.clean("..."))
         assertEquals("Stop", UtteranceFilter.clean("  Stop  "))
         assertEquals("Tap the second one", UtteranceFilter.clean("Tap the second one [MUSIC]"))
-        assertTrue(UtteranceFilter.isQuickStopCommand("Stop Aato."))
+        assertTrue(UtteranceFilter.isQuickStopCommand("Stop aato."))
         assertTrue(UtteranceFilter.isQuickStopCommand("aato stop!"))
         assertFalse(UtteranceFilter.isQuickStopCommand("Stop the music"))
     }

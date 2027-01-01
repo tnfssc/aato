@@ -314,7 +314,7 @@ object BankingAppMatcher {
      * run Play Services / DroidGuard Accessibility attestation during payments (GPay v356+ latches
      * an unsafe verdict until reboot or `am force-stop com.google.android.gms`).
      *
-     * Auto-pausing Aato immediately when these apps open while idle protects payments out of the
+     * Auto-pausing aato immediately when these apps open while idle protects payments out of the
      * box even before the user configures On-Demand Mode, unless the user explicitly excluded the
      * app in Protected Apps.
      */

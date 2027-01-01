@@ -131,7 +131,7 @@ private fun brainTabIndex(id: String): Int = when (id) {
  * 3-Tab Personal Brain Hub inside the continuous Bone sheet:
  * - Memory: Browse values.md, App Skills, starter playbooks, and notes with rendered Markdown preview + editor.
  * - Routines: Proactive notification watchers & daily schedules wired to `RoutineStore` + `RoutineScheduler`.
- * - Alerts: Actionable, filterable Notification Ledger with 1-tap "Ask Aato ->" handoff.
+ * - Alerts: Actionable, filterable Notification Ledger with 1-tap "Ask aato ->" handoff.
  */
 @Composable
 fun MemorySheet(
@@ -924,7 +924,7 @@ private fun MemoryBrowseContent(
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                     ) {
                         Text(
-                            text = "No notes yet. Tap New note above or ask Aato to remember something for later.",
+                            text = "No notes yet. Tap New note above or ask aato to remember something for later.",
                             style = AatoTypography.bodySmall,
                             color = AatoColors.SubInk,
                         )
@@ -1269,7 +1269,7 @@ private fun BrainRoutinesTab(
                         ) {
                             if (draftPrompt.isEmpty()) {
                                 Text(
-                                    text = "Instruction prompt for Aato…",
+                                    text = "Instruction prompt for aato…",
                                     style = AatoTypography.bodySmall,
                                     color = AatoColors.Muted,
                                 )
@@ -1803,7 +1803,7 @@ private fun BrainAlertsTab(
                             ) {
                                 SparkIcon(color = AatoColors.Ink, size = 12.dp)
                                 Text(
-                                    text = "Ask Aato →",
+                                    text = "Ask aato →",
                                     style = AatoTypography.labelMedium.copy(fontSize = 12.sp),
                                     color = AatoColors.Ink,
                                 )

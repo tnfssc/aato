@@ -379,7 +379,7 @@ private fun ConnectModelStep(
                     size = 54.dp,
                 )
                 Text(
-                    text = "Meet Aato.",
+                    text = "Meet aato.",
                     style = AatoTypography.displaySmall,
                     fontSize = 34.sp,
                     lineHeight = 38.sp,
@@ -659,7 +659,7 @@ private fun ConnectShizukuStep(
                     text = if (shizukuReady) {
                         "Zero Accessibility needed — safe with GPay and banking apps. Your live dock is ready in the notification shade."
                     } else {
-                        "Aato controls apps cleanly via Shizuku with zero Accessibility Service, so GPay and banking apps stay happy."
+                        "aato controls apps cleanly via Shizuku with zero Accessibility Service, so GPay and banking apps stay happy."
                     },
                     style = AatoTypography.bodyMedium,
                     color = AatoColors.SubInk,
@@ -697,7 +697,7 @@ private fun ConnectShizukuStep(
                 AatoHairlineDivider(startInset = 36.dp, endInset = 0.dp)
                 ShizukuCheckRow(
                     number = "3",
-                    title = "Allow Aato",
+                    title = "Allow aato",
                     subtitle = if (shizukuReady) {
                         "Connected · Shade dock active"
                     } else {
@@ -791,7 +791,7 @@ private fun ConnectShizukuStep(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Guided tour", style = AatoTypography.labelLarge, fontWeight = FontWeight.SemiBold, color = AatoColors.Ink)
-                                Text("Let Aato set things up", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
+                                Text("Let aato set things up", style = AatoTypography.bodySmall, color = AatoColors.SubInk)
                             }
                         }
                     }
@@ -816,7 +816,7 @@ private fun ConnectShizukuStep(
                     text = when {
                         isReplay && shizukuReady -> "Done"
                         shizukuReady -> "Start chatting"
-                        else -> "Open chat — Aato can guide me"
+                        else -> "Open chat — aato can guide me"
                     },
                     style = AatoTypography.labelLarge,
                     fontWeight = FontWeight.SemiBold,

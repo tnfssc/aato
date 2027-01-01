@@ -22,9 +22,9 @@ import page.sharath.aato.ui.SummonActivity
  * Replaces all floating Accessibility / `SYSTEM_ALERT_WINDOW` overlays with a clean, zero-clutter
  * ongoing shade dock:
  * - Idle + Shizuku ready: `Ask` (inline `RemoteInput`), `Voice` (translucent voice sheet), `New`
- * - Idle + Shizuku stopped: `Open Shizuku` + `Open Aato`
+ * - Idle + Shizuku stopped: `Open Shizuku` + `Open aato`
  * - Active run: automatically steps aside while `AatoAgentService`'s Promoted Live Update takes over
- *   (with inline `Steer` + `Stop`) so the shade never shows duplicate Aato notifications.
+ *   (with inline `Steer` + `Stop`) so the shade never shows duplicate aato notifications.
  */
 object AatoShadeController {
     const val CHANNEL_SHADE_DOCK = "aato_shade_dock_v2"
@@ -119,7 +119,7 @@ object AatoShadeController {
                 .setContentText(subtitle)
 
             val remoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
-                .setLabel("Ask Aato…")
+                .setLabel("Ask aato…")
                 .build()
             val askPi = PendingIntent.getBroadcast(
                 appCtx,
@@ -196,7 +196,7 @@ object AatoShadeController {
                 )
                 builder.addAction(0, "Open Shizuku", shizukuPi)
             }
-            builder.addAction(0, "Open Aato", openAppPi)
+            builder.addAction(0, "Open aato", openAppPi)
         }
 
         runCatching { nm.notify(NOTIF_SHADE_DOCK_ID, builder.build()) }

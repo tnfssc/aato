@@ -10,11 +10,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Pure-JVM CLI for inspecting and searching Aato's complete conversation & tool-call history
+ * Pure-JVM CLI for inspecting and searching aato's complete conversation & tool-call history
  * across ALL threads (`files/chats/index.json`, `<chatId>/messages.json`, `<chatId>/stream.json`).
  *
  * Designed for both interactive recall, MCP remote inspection (`cli("history ...")`), and the
- * Nightly Dream & Memory Consolidation routine so Aato can reflect on past chats, tool calls,
+ * Nightly Dream & Memory Consolidation routine so aato can reflect on past chats, tool calls,
  * failures, and repeated workflows to build durable memories and reusable app skills.
  */
 object ChatHistoryCli {

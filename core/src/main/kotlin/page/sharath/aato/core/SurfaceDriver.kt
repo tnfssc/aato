@@ -3,7 +3,7 @@ package page.sharath.aato.core
 import java.util.Locale
 
 /**
- * Modular OS surface contract decoupling Aato's pure-JVM agent core from Android.
+ * Modular OS surface contract decoupling aato's pure-JVM agent core from Android.
  *
  * Tier 1 (v0.1): implemented by AndroidSurfaceDriver via AccessibilityService on Display 0.
  * Tier 2 (v0.2): seamlessly extends to Shizuku VirtualDisplay & AppFunctions without touching :core.

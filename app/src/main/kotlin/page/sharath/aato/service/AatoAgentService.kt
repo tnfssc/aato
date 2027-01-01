@@ -128,7 +128,7 @@ class AatoAgentService : Service() {
             ensureChannelsStatic(nm)
             val notifId = chatNotifId(chatId)
             val openPi = openChatPendingIntentStatic(context, chatId, notifId)
-            val style = buildCompactMessagingStyle(chatId, "Aato", "Working on your reply…")
+            val style = buildCompactMessagingStyle(chatId, "aato", "Working on your reply…")
             val n = NotificationCompat.Builder(context, CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_aato_notification)
                 .setColor(0xFF34D399.toInt())
@@ -147,11 +147,11 @@ class AatoAgentService : Service() {
             ensureChannelsStatic(nm)
             val notifId = chatNotifId(chatId)
             val openPi = openChatPendingIntentStatic(context, chatId, notifId)
-            val body = "Tap to open Aato: ${prompt.take(100)}"
+            val body = "Tap to open aato: ${prompt.take(100)}"
             val n = NotificationCompat.Builder(context, CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_aato_notification)
                 .setColor(0xFFFBBF24.toInt())
-                .setContentTitle("Open Aato to run")
+                .setContentTitle("Open aato to run")
                 .setContentText(body)
                 .setWhen(System.currentTimeMillis())
                 .setShowWhen(true)
@@ -163,11 +163,11 @@ class AatoAgentService : Service() {
 
         private fun ensureChannelsStatic(nm: NotificationManager) {
             val live = NotificationChannel(CHANNEL_LIVE, "Live progress", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Silent ongoing progress while Aato works."
+                description = "Silent ongoing progress while aato works."
                 setShowBadge(false)
             }
             val ask = NotificationChannel(CHANNEL_NEEDS_YOU, "Needs your input", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Urgent alerts when Aato pauses for password, OTP, approval, or a choice."
+                description = "Urgent alerts when aato pauses for password, OTP, approval, or a choice."
             }
             val updates = NotificationChannel(CHANNEL_UPDATES, "Updates & receipts", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Concise, replyable status updates per chat."
@@ -187,10 +187,10 @@ class AatoAgentService : Service() {
             )
 
         /**
-         * Clamps notification titles and bodies to crisp, scannable 1–2 line cards so Aato
+         * Clamps notification titles and bodies to crisp, scannable 1–2 line cards so aato
          * NEVER spams the notification shade with walls of text. Full Markdown always stays in chat.
          */
-        internal fun compactShadeTitle(raw: String, fallback: String = "Aato"): String {
+        internal fun compactShadeTitle(raw: String, fallback: String = "aato"): String {
             val plain = AndroidMarkdownFormatter.formatNotificationPreview(raw, SHADE_MAX_TITLE_CHARS).trim()
             return plain.ifBlank { fallback }
         }
@@ -223,11 +223,11 @@ class AatoAgentService : Service() {
             fallbackBody: String,
         ): NotificationCompat.MessagingStyle {
             val userPerson = Person.Builder().setName("You").setKey("user").build()
-            val aatoPerson = Person.Builder().setName("Aato").setKey("aato").build()
+            val aatoPerson = Person.Builder().setName("aato").setKey("aato").build()
             val style = NotificationCompat.MessagingStyle(userPerson)
             val chatTitle = AatoApp.instance.chats.getChat(chatId)?.title
                 ?.takeIf { it.isNotBlank() && it != "New chat" }
-                ?.let { compactShadeTitle(it, "Aato") }
+                ?.let { compactShadeTitle(it, "aato") }
             if (chatTitle != null) {
                 style.setConversationTitle(chatTitle)
             }
@@ -237,7 +237,7 @@ class AatoAgentService : Service() {
                 .takeLast(3)
             if (recent.isEmpty()) {
                 val summary = formatCompactShadeLine(fallbackTitle, fallbackBody)
-                style.addMessage(summary.ifBlank { "Aato" }, System.currentTimeMillis(), aatoPerson)
+                style.addMessage(summary.ifBlank { "aato" }, System.currentTimeMillis(), aatoPerson)
             } else {
                 for (entry in recent) {
                     val sender = if (entry.kind == StreamStore.Kind.USER) userPerson else aatoPerson
@@ -424,7 +424,7 @@ class AatoAgentService : Service() {
                     body = "Background time limit reached — reply to continue.",
                 ),
             )
-            postUpdateNotification(runningChatId, "Aato paused", "Time limit reached — reply to continue.")
+            postUpdateNotification(runningChatId, "aato paused", "Time limit reached — reply to continue.")
         }
         app.updateLiveState {
             it.copy(
@@ -592,7 +592,7 @@ class AatoAgentService : Service() {
                     )
                 }
 
-                // If the user resumed a paused ask() from inside Aato, return to the app the agent was controlling.
+                // If the user resumed a paused ask() from inside aato, return to the app the agent was controlling.
                 if (wasPausedAsk && savedTargetPkg.isNotBlank() && savedTargetPkg != packageName && !resumingFromBackground && MainActivity.isForeground) {
                     app.updateLiveState { it.copy(status = "Returning to app…") }
                     runCatching {
@@ -838,10 +838,10 @@ class AatoAgentService : Service() {
                 val shortChip = when {
                     plan != null && plan.items.isNotEmpty() -> "${plan.completedCount}/${plan.items.size}"
                     step > 0 -> "Step $step"
-                    else -> "Aato"
+                    else -> "aato"
                 }
                 val nativeRemoteInput = android.app.RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
-                    .setLabel("Steer Aato mid-run…")
+                    .setLabel("Steer aato mid-run…")
                     .build()
                 val steerAction = Notification.Action.Builder(null, "Steer", steerPi)
                     .addRemoteInput(nativeRemoteInput)
@@ -851,7 +851,7 @@ class AatoAgentService : Service() {
                 Notification.Builder(this, CHANNEL_LIVE)
                     .setSmallIcon(R.drawable.ic_aato_notification)
                     .setColor(0xFF34D399.toInt())
-                    .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato · Working")
+                    .setContentTitle(if (step > 0) "aato · Step $step" else "aato · Working")
                     .setContentText(compactStatus)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -877,7 +877,7 @@ class AatoAgentService : Service() {
         stopPi: PendingIntent,
     ): Notification {
         val compatRemoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
-            .setLabel("Steer Aato mid-run…")
+            .setLabel("Steer aato mid-run…")
             .build()
         val steerAction = NotificationCompat.Action.Builder(0, "Steer", steerPi)
             .addRemoteInput(compatRemoteInput)
@@ -886,7 +886,7 @@ class AatoAgentService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_aato_notification)
             .setColor(0xFF34D399.toInt())
-            .setContentTitle(if (step > 0) "Aato · Step $step" else "Aato · Working")
+            .setContentTitle(if (step > 0) "aato · Step $step" else "aato · Working")
             .setContentText(status)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -917,7 +917,7 @@ class AatoAgentService : Service() {
         val openPi = openChatPendingIntentStatic(this, chatId, notifId)
 
         val remoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
-            .setLabel("Reply to Aato…")
+            .setLabel("Reply to aato…")
             .build()
         val replyPi = PendingIntent.getBroadcast(
             this,
@@ -981,11 +981,11 @@ class AatoAgentService : Service() {
     ) {
         val notifId = chatNotifId(chatId)
         val openPi = openChatPendingIntentStatic(this, chatId, notifId)
-        val cleanTitle = compactShadeTitle(title, "Aato")
+        val cleanTitle = compactShadeTitle(title, "aato")
         val previewBody = compactShadeBody(body)
 
         val remoteInput = RemoteInput.Builder(AatoActionReceiver.KEY_INLINE_REPLY)
-            .setLabel("Reply to Aato…")
+            .setLabel("Reply to aato…")
             .build()
         val replyPi = PendingIntent.getBroadcast(
             this,

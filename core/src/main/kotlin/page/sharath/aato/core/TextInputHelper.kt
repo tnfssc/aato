@@ -29,9 +29,9 @@ object TextInputHelper {
     fun isExplicitTargetRef(token: String): Boolean = EXPLICIT_REF_REGEX.matches(token.trim())
 
     /**
-     * Returns true when Aato should transiently suppress the soft keyboard (`SHOW_MODE_HIDDEN`)
+     * Returns true when aato should transiently suppress the soft keyboard (`SHOW_MODE_HIDDEN`)
      * during active automation, while always yielding to `SHOW_MODE_AUTO` whenever the user may
-     * need their keyboard (idle, inside Aato's own app, typing in the Skydive bar or Floating
+     * need their keyboard (idle, inside aato's own app, typing in the Skydive bar or Floating
      * Chat Drawer, inside a protected banking app, or on the lockscreen).
      */
     fun shouldHideSoftKeyboard(

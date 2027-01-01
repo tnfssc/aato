@@ -57,7 +57,7 @@ import kotlin.system.exitProcess
 /**
  * Tier-2 Zero-Accessibility Shizuku UserService (`UID 2000` shell process).
  *
- * Uses Android's privileged `UiAutomation` + `UiAutomationConnection` directly so Aato NEVER
+ * Uses Android's privileged `UiAutomation` + `UiAutomationConnection` directly so aato NEVER
  * writes to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` and keeps `AatoAccessibilityService`
  * permanently disabled & hidden in `PackageManager`.
  *
@@ -469,7 +469,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
             return@runBinderSafe buildBlockedSnapshotJson(
                 SurfaceDriver.SurfaceState("", "", "", Display.DEFAULT_DISPLAY, sw, sh, false),
                 (System.nanoTime() - t0) / 1e6,
-                "Device is locked — Aato does not operate on the lockscreen.",
+                "Device is locked — aato does not operate on the lockscreen.",
             )
         }
         val rawWins = withUiAutomation { ua -> ua.windows.orEmpty() }
@@ -479,14 +479,14 @@ class ShizukuControlService : IShizukuControlService.Stub {
             return@runBinderSafe buildBlockedSnapshotJson(
                 state,
                 (System.nanoTime() - t0) / 1e6,
-                "Foreground window is Aato's own chat UI. Your conversation history is already in your messages — do NOT inspect or scroll Aato itself. Use `phone open <app>` or `data ...` instead.",
+                "Foreground window is aato's own chat UI. Your conversation history is already in your messages — do NOT inspect or scroll aato itself. Use `phone open <app>` or `data ...` instead.",
             )
         }
         if (policy.isBlocked(state.packageName)) {
             return@runBinderSafe buildBlockedSnapshotJson(
                 state,
                 (System.nanoTime() - t0) / 1e6,
-                "Access to ${state.appLabel.ifBlank { state.packageName }} is blocked by Aato's safety policy.",
+                "Access to ${state.appLabel.ifBlank { state.packageName }} is blocked by aato's safety policy.",
             )
         }
 
@@ -1025,7 +1025,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun tapRef(ref: String, longPress: Boolean, approved: Boolean): String = runBinderSafe("tapRef") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val key = ref.trim()
         val label = refLabels[key].orEmpty()
         val pkg = refPackages[key].orEmpty()
@@ -1076,7 +1076,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun clickRef(ref: String, approved: Boolean): String = runBinderSafe("clickRef") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val key = ref.trim()
         val label = refLabels[key].orEmpty()
         val pkg = refPackages[key].orEmpty()
@@ -1093,7 +1093,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun tapPoint(x: Int, y: Int, longPress: Boolean): String = runBinderSafe("tapPoint") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val (px, py) = resolvePoint(x, y, sw, sh)
         val ok = withUiAutomation { ua -> injectTouchTap(ua, px, py, longPress) }
@@ -1105,7 +1105,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String = runBinderSafe("typeInto") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val ua = ensureUiAutomation()
         val key = ref.trim()
         val (sw, sh) = screenSize()
@@ -1165,7 +1165,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun swipe(direction: String, distanceRatio: Float, durationMs: Long, targetRef: String?): String = runBinderSafe("swipe") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val dir = direction.trim().lowercase(Locale.ROOT)
         val rect = targetRef?.takeIf { it.isNotBlank() }?.let { refBounds[it] }
@@ -1193,7 +1193,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String = runBinderSafe("swipeCoords") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val (px1, py1) = resolvePoint(x1, y1, sw, sh)
         val (px2, py2) = resolvePoint(x2, y2, sw, sh)
@@ -1202,7 +1202,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun pressKey(key: String): String = runBinderSafe("pressKey") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val normalized = key.trim().lowercase(Locale.ROOT)
         val ok = withUiAutomation { ua ->
             when (normalized) {
@@ -1222,7 +1222,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun tapText(query: String, exact: Boolean, scroll: Boolean, approved: Boolean): String = runBinderSafe("tapText") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val needle = query.trim()
         if (needle.isEmpty()) return@runBinderSafe "Empty query"
         val attempts = if (scroll) 5 else 1
@@ -1256,7 +1256,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     override fun scrollToText(query: String, direction: String, maxSwipes: Int, targetRef: String?): String = runBinderSafe("scrollToText") {
-        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — aato does not operate on the lockscreen."
         val needle = query.trim()
         if (needle.isEmpty()) return@runBinderSafe "Empty query"
         if (peekWindowsForText(needle)) return@runBinderSafe "Found \"$needle\" on screen"

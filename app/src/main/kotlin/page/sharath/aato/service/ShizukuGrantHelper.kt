@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 /**
  * Shizuku authorization and connection helper.
  *
- * Aato uses Shizuku's UID 2000 `UiAutomation` UserService exclusively for screen control —
+ * aato uses Shizuku's UID 2000 `UiAutomation` UserService exclusively for screen control —
  * zero Accessibility Service, zero overlay windows, zero banking/UPI reboot latches.
  */
 object ShizukuGrantHelper {

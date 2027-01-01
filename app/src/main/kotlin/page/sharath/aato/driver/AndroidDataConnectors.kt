@@ -149,7 +149,7 @@ class AndroidDataConnectors(private val context: Context) {
             page.sharath.aato.service.AatoControlManager.syncNotificationListenerBinding(context)
         }
         if (records.isEmpty() && !page.sharath.aato.service.AatoNotificationListener.connected.value && !notifGranted) {
-            return SurfaceDriver.DataQueryResult("[]\n(Note: Notification Listener is not enabled yet — enable Notifs in Aato Settings to capture incoming alerts.)\n")
+            return SurfaceDriver.DataQueryResult("[]\n(Note: Notification Listener is not enabled yet — enable Notifs in aato Settings to capture incoming alerts.)\n")
         }
         return SurfaceDriver.DataQueryResult(app.ledger.formatJson(records) + "\n")
     }
@@ -159,7 +159,7 @@ class AndroidDataConnectors(private val context: Context) {
             return SurfaceDriver.DataQueryResult("", "Calendar connector is disabled in Settings.\n", 1)
         }
         if (!hasPerm(Manifest.permission.READ_CALENDAR)) {
-            return SurfaceDriver.DataQueryResult("", "READ_CALENDAR permission not granted. Enable Calendar in Aato Settings.\n", 1)
+            return SurfaceDriver.DataQueryResult("", "READ_CALENDAR permission not granted. Enable Calendar in aato Settings.\n", 1)
         }
         val days = flags["days"]?.toLongOrNull() ?: 14L
         val now = System.currentTimeMillis()

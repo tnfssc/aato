@@ -6,13 +6,13 @@ import java.nio.file.Path
 import java.security.MessageDigest
 
 /**
- * Pure-JVM loader for Aato's editable agent configuration tree (e.g. `files/harness/`).
+ * Pure-JVM loader for aato's editable agent configuration tree (e.g. `files/harness/`).
  *
  * Intentionally lives OUTSIDE the agent-writable `/memory/` sandbox so prompt injection inside
  * `<untrusted_screen_data>`, SMS, or notifications can never overwrite `systemprompt.md` or
  * erase safety guardrails.
  *
- * Maps directly onto Aato's editable always-on harness components (`systemprompt.md`,
+ * Maps directly onto aato's editable always-on harness components (`systemprompt.md`,
  * `guardrails.md`, `tool_descriptions/tool_guidance.md`, `LongTermMEMORY.md`) while remaining
  * 100% backward-compatible: when [harnessDir] is null, absent, or empty, [composeSystemPrompt]
  * returns [defaultSystemPrompt] byte-for-byte so provider KV prompt caching stays warm.
@@ -63,7 +63,7 @@ data class HarnessProfile(
         const val MAX_LONG_TERM_MEMORY_CHARS = 4_000
 
         /**
-         * Verifies a custom `systemprompt.md` preserves Aato's core security and attention
+         * Verifies a custom `systemprompt.md` preserves aato's core security and attention
          * invariants (`<untrusted_screen_data>` prompt-injection boundary plus `ask` and `done`).
          */
         fun isSafeSystemPromptOverride(candidate: String): Boolean =

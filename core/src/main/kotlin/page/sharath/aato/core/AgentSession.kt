@@ -164,7 +164,7 @@ class AgentSession(
             .trim()
 
         internal val DEFAULT_SYSTEM_PROMPT = """
-You are Aato, an autonomous personal AI agent running directly on the user's Android phone.
+You are aato, an autonomous personal AI agent running directly on the user's Android phone.
 You can inspect and control apps on screen, query local data (Notification Ledger, Calendar, Contacts, Clipboard, Device Info, Active Notifications), and read/edit/search persistent files in `/memory/`.
 
 ## Operating Principles
@@ -184,7 +184,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
     - For `done`, lead with a tight 1-line takeaway first so the notification preview is instantly clear; put fuller Markdown lists/tables below only when the user asked for details.
   - `notify`: posts a non-blocking, inline-replyable notification in the shade (and chat) while you keep working. Use SPARINGLY — only for genuine milestones, routine alerts, or info the user should see right away. Include a short `actionLabel` (1–2 words) when a 1-tap follow-up makes sense.
   - `ask`: pause ONLY when you truly need the user to act, pick, or reply. Never misuse `ask` just to display an answer! Pick the right `mode`:
-    - `mode: "takeover"` — when the user needs to interact directly with the app currently on screen (enter a password, OTP, PIN, biometric, CAPTCHA, or tap Confirm inside a banking app). Keep the app on screen! Aato posts a high-priority shade notification with a **Continue** button so the user finishes in the app and taps **Continue** from the shade.
+    - `mode: "takeover"` — when the user needs to interact directly with the app currently on screen (enter a password, OTP, PIN, biometric, CAPTCHA, or tap Confirm inside a banking app). Keep the app on screen! aato posts a high-priority shade notification with a **Continue** button so the user finishes in the app and taps **Continue** from the shade.
     - `mode: "choice"` — when the user needs to pick between clear options. Keep `choices` to 2–3 ultra-short labels (1–2 words each, e.g. `["Approve", "Cancel"]` or `["Visa", "Cash"]`) so every notification button is 100% readable.
     - `mode: "input"` — when you need a short typed answer from the user (they can reply directly in the shade).
   - `done`: ALWAYS finish with a crisp, scannable result in `done(title, body)` — never open Notes or another app just to display text to the user!
@@ -1271,7 +1271,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
                 "assistant" -> {
                     val content = if (m.isNull("content")) "" else m.optString("content", "").trim()
                     if (content.isNotBlank()) {
-                        lines.add("Aato: ${content.replace('\n', ' ').take(180)}")
+                        lines.add("aato: ${content.replace('\n', ' ').take(180)}")
                     }
                     val tcs = m.optJSONArray("tool_calls")
                     if (tcs != null) {
@@ -1284,18 +1284,18 @@ You can inspect and control apps on screen, query local data (Notification Ledge
                                 "sh" -> {
                                     val cmd = parsed?.optString("command", "")?.take(140).orEmpty()
                                     val st = parsed?.optString("status", "")?.take(60).orEmpty()
-                                    lines.add("Aato sh ($st): $cmd")
+                                    lines.add("aato sh ($st): $cmd")
                                 }
                                 "read", "write", "edit" -> {
                                     val path = parsed?.optString("path", "").orEmpty()
-                                    lines.add("Aato $name: $path")
+                                    lines.add("aato $name: $path")
                                 }
                                 "memory_search" -> {
                                     val q = parsed?.optString("query", "").orEmpty()
-                                    lines.add("Aato memory_search: $q")
+                                    lines.add("aato memory_search: $q")
                                 }
-                                "plan" -> lines.add("Aato updated plan")
-                                else -> if (name.isNotBlank()) lines.add("Aato called $name")
+                                "plan" -> lines.add("aato updated plan")
+                                else -> if (name.isNotBlank()) lines.add("aato called $name")
                             }
                         }
                     }
@@ -1338,7 +1338,7 @@ You can inspect and control apps on screen, query local data (Notification Ledge
         .put(
             toolDef(
                 name = "sh",
-                description = "Run a shell command in Aato's sandbox rooted at /memory/ with `phone`, `data`, and Unix tools (grep, awk, sed, sort, etc.).",
+                description = "Run a shell command in aato's sandbox rooted at /memory/ with `phone`, `data`, and Unix tools (grep, awk, sed, sort, etc.).",
                 props = JSONObject()
                     .put("status", JSONObject().put("type", "string").put("description", "3-6 word live status shown on the floating orb."))
                     .put("command", JSONObject().put("type", "string").put("description", "Shell command or pipeline to run.")),

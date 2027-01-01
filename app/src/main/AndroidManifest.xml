@@ -90,7 +90,7 @@
         <service
             android:name=".service.AatoNotificationListener"
             android:exported="true"
-            android:label="Aato Notification Ledger"
+            android:label="aato Notification Ledger"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -124,7 +124,7 @@
             android:name=".service.AatoTileService"
             android:exported="true"
             android:icon="@drawable/ic_aato_tile"
-            android:label="Aato"
+            android:label="aato"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -142,11 +142,11 @@
             </intent-filter>
         </service>
 
-        <!-- Digital Assistant role (Power-button hold summons Aato anywhere) -->
+        <!-- Digital Assistant role (Power-button hold summons aato anywhere) -->
         <service
             android:name=".service.AatoAssistService"
             android:exported="true"
-            android:label="Aato Assistant"
+            android:label="aato Assistant"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
             <meta-data
                 android:name="android.voice_interaction"
@@ -164,7 +164,7 @@
         <service
             android:name=".service.AatoRecognitionService"
             android:exported="true"
-            android:label="Aato Assistant">
+            android:label="aato Assistant">
             <intent-filter>
                 <action android:name="android.speech.RecognitionService" />
             </intent-filter>

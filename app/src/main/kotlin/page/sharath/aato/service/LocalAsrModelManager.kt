@@ -196,7 +196,7 @@ class LocalAsrModelManager(context: Context) {
                 val partFile = File(dir, "$fileName.part")
                 val req = Request.Builder()
                     .url(spec.baseUrl + fileName)
-                    .header("User-Agent", "Aato/1.6")
+                    .header("User-Agent", "aato/1.6")
                     .build()
 
                 httpClient.newCall(req).execute().use { resp ->

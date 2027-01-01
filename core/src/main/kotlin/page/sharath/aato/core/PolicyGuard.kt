@@ -3,7 +3,7 @@ package page.sharath.aato.core
 /**
  * Lightweight, user-controlled policy hook.
  *
- * By default Aato imposes ZERO hardcoded app blocks, ZERO button blocks, and ZERO forced text redaction —
+ * By default aato imposes ZERO hardcoded app blocks, ZERO button blocks, and ZERO forced text redaction —
  * your phone is yours and the agent only stops when it finishes, asks you, or you hit Stop / Volume Down.
  * Callers may optionally supply explicit [blockedPackages] or enable [redactSensitive] if desired.
  */

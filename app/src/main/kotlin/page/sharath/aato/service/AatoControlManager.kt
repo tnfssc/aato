@@ -17,7 +17,7 @@ import androidx.core.content.ContextCompat
 import page.sharath.aato.AatoApp
 
 /**
- * Coordinates Aato's OS control surfaces (Shizuku-only architecture — zero Accessibility Service):
+ * Coordinates aato's OS control surfaces (Shizuku-only architecture — zero Accessibility Service):
  * - Lockscreen hard gate (`isDeviceLocked`)
  * - 1-tap Hide Developer Options (`DEVELOPMENT_SETTINGS_ENABLED` via `WRITE_SECURE_SETTINGS` without
  *   disabling `adb_wifi_enabled`, keeping the active `shizuku_server` alive)

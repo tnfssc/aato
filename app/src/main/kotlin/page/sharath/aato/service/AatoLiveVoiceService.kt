@@ -45,7 +45,7 @@ import page.sharath.aato.ui.SummonActivity
  * - Runs [AatoVoiceController] in [AatoVoiceController.Mode.CONTINUOUS_LIVE] continuously across
  *   any app (using on-device Sherpa-ONNX Parakeet/Moonshine + Silero VAD, OpenAI Realtime,
  *   Groq Whisper Turbo, Deepgram Nova-3, or System fallback).
- * - Full-duplex mid-run steering: speak while Aato is working to course-correct immediately.
+ * - Full-duplex mid-run steering: speak while aato is working to course-correct immediately.
  * - Quick voice stop: say "stop" / "cancel" / "never mind" to halt the agent while staying live.
  * - Hands-free `ask()` answers: speak your reply/approval while staying in your current app.
  * - Live Promoted Notification in the shade showing real-time spoken partial captions + instant
@@ -60,6 +60,9 @@ class AatoLiveVoiceService : Service() {
         val status: String = "",
         val partial: String = "",
         val lastUtterance: String = "",
+        val activeMicLabel: String = "",
+        val isBluetoothMic: Boolean = false,
+        val isExternalMic: Boolean = false,
         val rms: Float = 0f,
         val error: String? = null,
     )
@@ -145,6 +148,25 @@ class AatoLiveVoiceService : Service() {
                 .setAction(ACTION_STOP)
             runCatching { context.applicationContext.startService(intent) }
             AatoShadeController.sync(context.applicationContext)
+        }
+
+        fun switchMicDevice(context: Context, deviceKey: String) {
+            val appCtx = context.applicationContext
+            AatoApp.instance.prefs.asrMicDevice = deviceKey
+            val peek = AudioInputRouter.peekSelection(appCtx, deviceKey)
+            val svc = activeInstance
+            if (svc != null && _state.value.active) {
+                _state.value = _state.value.copy(
+                    activeMicLabel = peek.displayLabel,
+                    isBluetoothMic = peek.useCommunicationRoute,
+                    isExternalMic = peek.forcePreferredDevice,
+                    status = if (_state.value.muted) "Muted" else "Switching to ${peek.displayLabel}…",
+                    error = null,
+                )
+                if (!_state.value.muted) {
+                    svc.startContinuousMic()
+                }
+            }
         }
 
         private fun launchSummonForMicPermission(appCtx: Context) {
@@ -316,6 +338,16 @@ class AatoLiveVoiceService : Service() {
                 _state.value = cur.copy(status = status)
                 scheduleNotificationRefresh(immediate = false)
             },
+            onMicChanged = { label, isBt, isExt ->
+                val cur = _state.value
+                if (!cur.active) return@AatoVoiceController
+                _state.value = cur.copy(
+                    activeMicLabel = label,
+                    isBluetoothMic = isBt,
+                    isExternalMic = isExt,
+                )
+                scheduleNotificationRefresh(immediate = true)
+            },
         )
         voiceController = vc
         return vc
@@ -323,11 +355,15 @@ class AatoLiveVoiceService : Service() {
 
     private fun startContinuousMic() {
         allowMutedTailFinal = false
+        val peek = AudioInputRouter.peekSelection(this, AatoApp.instance.prefs.asrMicDevice)
         _state.value = _state.value.copy(
             active = true,
             muted = false,
             error = null,
             partial = "",
+            activeMicLabel = peek.displayLabel,
+            isBluetoothMic = peek.useCommunicationRoute,
+            isExternalMic = peek.forcePreferredDevice,
             status = "Starting…",
         )
         val started = ensureVoiceController().start()

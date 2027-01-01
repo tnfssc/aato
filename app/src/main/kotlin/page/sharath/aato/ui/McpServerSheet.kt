@@ -72,7 +72,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Bone-crafted Remote Control (MCP) sheet for exposing Aato's on-device tools to external agents
+ * Bone-crafted Remote Control (MCP) sheet for exposing aato's on-device tools to external agents
  * (Claude Code, Codex, Cursor, OpenCode, T3 Code) over Public HTTPS Tunnel, Tailscale, Wi-Fi LAN, or ADB.
  */
 @Composable
@@ -244,7 +244,7 @@ fun McpServerSheet(
                         text = if (mcpState.running) {
                             "Single `cli` tool · Streamable HTTP · Volume Down kills"
                         } else {
-                            "Expose Aato CLI as one MCP tool to Claude Code, Codex & Cursor"
+                            "Expose aato CLI as one MCP tool to Claude Code, Codex & Cursor"
                         },
                         style = AatoTypography.bodySmall.copy(fontSize = 12.sp),
                         color = AatoColors.SubInk,
@@ -519,7 +519,7 @@ fun McpServerSheet(
                     copyConfigTag = if (idx == 0) "aato_mcp_copy_config" else "aato_mcp_copy_config_${ep.kind}",
                     onCopyUrl = {
                         val urlWithToken = "${ep.url}?token=$token"
-                        copySensitiveToClipboard(ctx, "Aato MCP URL", urlWithToken)
+                        copySensitiveToClipboard(ctx, "aato MCP URL", urlWithToken)
                         AatoHaptics.confirm(view)
                         copiedFeedbackKey = "url_${ep.url}"
                     },
@@ -529,7 +529,7 @@ fun McpServerSheet(
                             token = token,
                             includeBypassHeader = ep.isPublic,
                         )
-                        copySensitiveToClipboard(ctx, "Aato MCP Config", json)
+                        copySensitiveToClipboard(ctx, "aato MCP Config", json)
                         AatoHaptics.confirm(view)
                         copiedFeedbackKey = "json_${ep.url}"
                     },
@@ -611,7 +611,7 @@ fun McpServerSheet(
                 }
                 AatoCircleIconButton(
                     onClick = {
-                        copySensitiveToClipboard(ctx, "Aato MCP Token", token)
+                        copySensitiveToClipboard(ctx, "aato MCP Token", token)
                         AatoHaptics.confirm(view)
                         copiedFeedbackKey = "token_copied"
                     },

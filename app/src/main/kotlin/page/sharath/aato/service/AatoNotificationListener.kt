@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Passively captures incoming notifications (including MessagingStyle multi-message alerts),
- * tracks live replyable notifications (`active_notifs` / `notif_reply`), feeds Aato's local
+ * tracks live replyable notifications (`active_notifs` / `notif_reply`), feeds aato's local
  * private NotificationLedger, and evaluates proactive notification-triggered routines.
  */
 class AatoNotificationListener : NotificationListenerService() {
@@ -186,7 +186,7 @@ class AatoNotificationListener : NotificationListenerService() {
 
         fun replyToKey(key: String, text: String): String {
             val svc = instance
-                ?: return "Error: Notification Listener is not enabled. Enable Notifs in Aato Settings."
+                ?: return "Error: Notification Listener is not enabled. Enable Notifs in aato Settings."
             val trimmedText = text.trim()
             if (trimmedText.isEmpty()) return "Error: reply text cannot be empty."
             val notif = activeMap[key]

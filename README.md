@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/aato-mark.svg" width="84" height="84" alt="Aato logo" />
+  <img src="docs/assets/aato-mark.svg" width="84" height="84" alt="aato logo" />
 </p>
 
-<h1 align="center">Aato</h1>
+<h1 align="center">aato</h1>
 
 <p align="center">
   <strong>An open-source, on-device autonomous agent for Android 12+.</strong><br />
@@ -26,32 +26,32 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/showcase-hero.png" width="100%" alt="Aato streaming plan, rich Markdown receipts, frosted floating drawer, and Alabaster Light settings" />
+  <img src="docs/assets/showcase-hero.png" width="100%" alt="aato streaming plan, rich Markdown receipts, frosted floating drawer, and Alabaster Light settings" />
 </p>
 
 ---
 
-## Why Aato?
+## Why aato?
 
-Most mobile AI apps trap you inside a chat box. **Aato** lives across your phone as a calm, native OS companion:
+Most mobile AI apps trap you inside a chat box. **aato** lives across your phone as a calm, native OS companion:
 
 - **Live Voice Chat & Floating Answer Cards** — Always-open top Voice Bar with animated 5-bar waveform, bundled neural **Silero VAD**, downloadable on-device **Moonshine Base EN** & **NVIDIA Parakeet TDT 0.6B** (or OpenAI Realtime / Groq Whisper Turbo / Deepgram Nova-3), instant mid-action voice steering, and scrollable floating Obsidian Markdown Answer Cards over any app.
 - **Real UI Navigation & Banking Shield** — Inspects on-screen apps via Accessibility, sees screenshots when vision helps, taps/scrolls/types, shows subtle post-gesture Emerald touch ripples, auto-hides overlays over banking/UPI apps, supports On-Demand Screen Control, and yields the screen immediately whenever you need to take over.
-- **Stay-in-App Takeover & Floating Drawer** — When an app asks for a password, OTP, or confirmation, Aato floats a compact Takeover Island right over that app so you never lose context. Tap the floating orb from any app to open a frosted multi-chat drawer with 1-tap Voice Chat.
-- **Opt-In Personal Context** — Optionally connect your Notification Ledger (bank debits, bookings, deliveries), Calendar, Contacts, and SMS — all queried locally via Aato's sandboxed `/system/bin/sh` (`toybox`) pipeline over `/memory/`.
+- **Stay-in-App Takeover & Floating Drawer** — When an app asks for a password, OTP, or confirmation, aato floats a compact Takeover Island right over that app so you never lose context. Tap the floating orb from any app to open a frosted multi-chat drawer with 1-tap Voice Chat.
+- **Opt-In Personal Context** — Optionally connect your Notification Ledger (bank debits, bookings, deliveries), Calendar, Contacts, and SMS — all queried locally via aato's sandboxed `/system/bin/sh` (`toybox`) pipeline over `/memory/`.
 - **Proactive Brain, Cross-Thread History & Nightly Dreaming** — Persistent Markdown memory (`/memory/values.md`, reusable app skills, notes), a full-history `history` CLI (`list`, `show`, `search`, `tools`, `recent`) across every chat thread and tool call, plus a default-enabled **Nightly Dream & Memory Consolidation** routine (2:00 AM) that reflects on the day's chats and tool traces to refine memories and upgrade skills.
 - **Single-CLI Embedded MCP Server (Remote Control)** — Expose one unified `cli` tool taking a single `command` string (`phone ...`, `data ...`, `ask ...`, `/memory/` pipes, plus native PNG screenshot image blocks) over **Streamable HTTP** (`POST /mcp`) so Claude Code, Codex CLI, Cursor, OpenCode, or T3 Code on your laptop/VPS can drive your phone over **Tailscale**, **Wi-Fi (LAN)**, **USB/ADB**, or a **1-tap Public HTTPS Tunnel** — protected by Bearer auth, per-capability toggles, and the Volume-Down hardware kill switch.
 - **BYOK, 7 Providers, Real SSE Streaming** — OpenCode Go, OpenCode Zen, OpenRouter, OpenAI, Anthropic, Gemini, or any custom endpoint (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Gemini `streamGenerateContent`). Zero telemetry. API keys encrypted in Android Keystore.
 
 <p align="center">
-  <img src="docs/assets/showcase-workflows.png" width="100%" alt="Aato auto-rickshaw launcher shortcuts, embedded MCP remote control with public HTTPS tunnel, live activity log, and floating orb" />
+  <img src="docs/assets/showcase-workflows.png" width="100%" alt="aato auto-rickshaw launcher shortcuts, embedded MCP remote control with public HTTPS tunnel, live activity log, and floating orb" />
 </p>
 
 ---
 
 ## Remote Control via MCP
 
-Enable **Settings → Remote Control (MCP)** to expose Aato's unified `cli` tool (`phone ...`, `data ...`, `ask ...`, `/memory/` pipes) to any MCP client:
+Enable **Settings → Remote Control (MCP)** to expose aato's unified `cli` tool (`phone ...`, `data ...`, `ask ...`, `/memory/` pipes) to any MCP client:
 
 ```json
 {
@@ -66,7 +66,7 @@ Enable **Settings → Remote Control (MCP)** to expose Aato's unified `cli` tool
 }
 ```
 
-Tap **Copy MCP JSON** inside Aato for instant setup over **Tailscale**, **Wi-Fi (LAN)**, **USB (`adb forward tcp:7337 tcp:7337`)**, or a **1-tap Public HTTPS Tunnel**. Press **Volume Down** at any time to immediately stop remote execution.
+Tap **Copy MCP JSON** inside aato for instant setup over **Tailscale**, **Wi-Fi (LAN)**, **USB (`adb forward tcp:7337 tcp:7337`)**, or a **1-tap Public HTTPS Tunnel**. Press **Volume Down** at any time to immediately stop remote execution.
 
 ---
 
@@ -82,10 +82,10 @@ Add `https://github.com/tnfssc/aato` in [Obtainium](https://github.com/ImranR98/
 
 ### First-Run Setup
 1. Paste an API key from your preferred provider (encrypted locally via Android Keystore).
-2. Enable **Aato Control** in **Settings → Accessibility**.
+2. Enable **aato Control** in **Settings → Accessibility**.
    *(On sideloaded builds on Android 15+, if Accessibility is grayed out, open **App Info → ⋮ → Allow restricted settings** first.)*
 3. Optionally enable **Notifications**, **Calendar & Contacts**, or **SMS** inside **Settings**.
-4. *(Optional)* Set Aato as your **Default Digital Assistant** or add the **Aato** Quick Settings tile to summon it anywhere.
+4. *(Optional)* Set aato as your **Default Digital Assistant** or add the **aato** Quick Settings tile to summon it anywhere.
 
 ---
 
@@ -97,9 +97,9 @@ Add `https://github.com/tnfssc/aato` in [Obtainium](https://github.com/ImranR98/
 | Open **Brain / Routines / Alerts** | Swipe **left** from anywhere on the chat screen (or tap Brain icon) |
 | Dismiss any bottom sheet | Swipe **down** from anywhere in the sheet (or swipe **left** on Chats) |
 | Switch model / reasoning effort | Tap the title bar model pill |
-| Summon over any app | Tap the floating **Aato Orb**, hold Power (Digital Assistant), or tap the Quick Settings tile |
-| Hardware emergency stop | Press **Volume Down** while Aato is running |
-| Quick launcher actions | Long-press the **Aato** app icon (`Ask Aato`, `New chat`, `Routines`) |
+| Summon over any app | Tap the floating **aato Orb**, hold Power (Digital Assistant), or tap the Quick Settings tile |
+| Hardware emergency stop | Press **Volume Down** while aato is running |
+| Quick launcher actions | Long-press the **aato** app icon (`Ask aato`, `New chat`, `Routines`) |
 
 ---
 
@@ -119,7 +119,7 @@ aato/
 ### Trust & Safety Model
 - **Zero telemetry, zero backend** — your keys and prompts go strictly from your phone to the provider you choose.
 - **Hardware kill switch** — pressing **Volume Down** immediately aborts any active run and cancels pending gestures.
-- **Pause before sensitive actions** — Aato pauses via `ask()` (`takeover` or `choice`) before passwords, 2FA/OTPs, payments, or irreversible sends.
+- **Pause before sensitive actions** — aato pauses via `ask()` (`takeover` or `choice`) before passwords, 2FA/OTPs, payments, or irreversible sends.
 - **Encrypted local key storage** — provider keys are encrypted with AES-256-GCM backed by Android Keystore.
 
 ---

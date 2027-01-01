@@ -49,7 +49,7 @@ object UpdateChecker {
         if (raw.equals(CHANNEL_NIGHTLY, ignoreCase = true)) CHANNEL_NIGHTLY else CHANNEL_STABLE
 
     /**
-     * Converts any Aato version (`1.1.0`, `v1.1.1-nightly3`, `1.1.0-dev`) into a monotonic
+     * Converts any aato version (`1.1.0`, `v1.1.1-nightly3`, `1.1.0-dev`) into a monotonic
      * numeric rank matching `scripts/version.py` so Android `versionCode` upgrades always agree.
      */
     fun parseVersionCode(version: String): Long? {

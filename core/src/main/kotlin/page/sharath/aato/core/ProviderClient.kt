@@ -45,7 +45,7 @@ class ProviderClient(
         const val DEFAULT_OPENCODE_MODEL = "muse-ember-1.1"
         const val DEFAULT_OPENROUTER_MODEL = "meta/muse-ember-1.1"
 
-        private const val USER_AGENT = "Aato/1.0"
+        private const val USER_AGENT = "aato/1.0"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val OPENCODE_GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
         private const val OPENCODE_ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models"
@@ -369,7 +369,7 @@ class ProviderClient(
         when (config.provider) {
             PROVIDER_OPENROUTER -> {
                 headers["HTTP-Referer"] = "https://aato.sharath.page"
-                headers["X-Title"] = "Aato"
+                headers["X-Title"] = "aato"
                 if (config.sessionId.isNotBlank()) {
                     headers["x-session-id"] = config.sessionId.take(256)
                 }

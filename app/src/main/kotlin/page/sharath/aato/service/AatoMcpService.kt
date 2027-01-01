@@ -49,7 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Foreground service hosting Aato's on-device Streamable HTTP MCP server, optional public HTTPS
+ * Foreground service hosting aato's on-device Streamable HTTP MCP server, optional public HTTPS
  * reverse tunnel, multi-interface network discovery (Public Tunnel / Tailscale / Wi-Fi LAN / ADB),
  * native approval overlay for remote `ask` calls, and Volume-Down hardware kill-switch support.
  */
@@ -203,7 +203,7 @@ class AatoMcpService : Service() {
             } catch (e: ForegroundServiceStartNotAllowedException) {
                 _state.value = _state.value.copy(
                     running = false,
-                    error = "Foreground start restricted by Android — open Aato and try again.",
+                    error = "Foreground start restricted by Android — open aato and try again.",
                 )
             } catch (t: Throwable) {
                 _state.value = _state.value.copy(
@@ -844,7 +844,7 @@ class AatoMcpService : Service() {
             "Remote Control (MCP)",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Persistent status while Aato's local MCP server is listening for remote agents."
+            description = "Persistent status while aato's local MCP server is listening for remote agents."
             setShowBadge(false)
         }
         val askChannel = NotificationChannel(
@@ -852,7 +852,7 @@ class AatoMcpService : Service() {
             "Needs your input",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Urgent alerts when Aato pauses for password, OTP, approval, or a choice."
+            description = "Urgent alerts when aato pauses for password, OTP, approval, or a choice."
         }
         notifManager.createNotificationChannels(listOf(mcpChannel, askChannel))
     }
@@ -881,9 +881,9 @@ class AatoMcpService : Service() {
         )
         val primaryUrl = endpoints.firstOrNull()?.url ?: "http://127.0.0.1:$port/mcp"
         val title = if (activeTool != null) {
-            "Aato MCP · Running $activeTool"
+            "aato MCP · Running $activeTool"
         } else {
-            "Aato MCP · Listening on :$port"
+            "aato MCP · Listening on :$port"
         }
         val subtitle = if (activeTool != null) {
             "$primaryUrl · Volume Down to stop"

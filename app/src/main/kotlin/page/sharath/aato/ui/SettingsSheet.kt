@@ -249,7 +249,7 @@ fun SettingsSheet(
                 color = AatoColors.Ink,
             )
             Text(
-                text = "Aato ${BuildConfig.VERSION_NAME}",
+                text = "aato ${BuildConfig.VERSION_NAME}",
                 style = AatoTypography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
                 color = AatoColors.SubInk,
             )
@@ -1093,7 +1093,7 @@ fun AdvancedSettingsSheet(
             ) {
                 SystemActionRow(
                     title = "Default Digital Assistant",
-                    subtitle = if (isDefaultAssistant) "Hold Power button to summon Aato" else "Set to summon Aato with Power hold",
+                    subtitle = if (isDefaultAssistant) "Hold Power button to summon aato" else "Set to summon aato with Power hold",
                     badge = if (isDefaultAssistant) "On" else null,
                     onClick = {
                         runCatching {
@@ -1111,7 +1111,7 @@ fun AdvancedSettingsSheet(
                     subtitle = if (mcpState.running) {
                         mcpState.endpoints.firstOrNull()?.url ?: "Listening on :${mcpState.port}"
                     } else {
-                        "Expose Aato tools over LAN, Tailscale, or HTTPS"
+                        "Expose aato tools over LAN, Tailscale, or HTTPS"
                     },
                     badge = if (mcpState.running) "On" else null,
                     onClick = onOpenMcp,

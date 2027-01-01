@@ -72,6 +72,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -132,9 +133,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AgentSession
+import page.sharath.aato.core.AudioInputSelector
 import page.sharath.aato.data.StreamStore
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoLiveVoiceService
+import page.sharath.aato.service.AudioInputRouter
 import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
@@ -258,7 +261,7 @@ fun StreamScreen(
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // 1-tap Continuous Live Voice launcher (keeps you in Aato with inline voice bar; continues in background if you switch apps)
+    // 1-tap Continuous Live Voice launcher (keeps you in aato with inline voice bar; continues in background if you switch apps)
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(voiceError) {
@@ -448,7 +451,7 @@ fun StreamScreen(
     }
 
     val needsYou = !runningThisChat && entries.any { it.kind == StreamStore.Kind.ASK && !it.resolved }
-    val headerTitle = activeChat?.title?.takeIf { it != "New chat" } ?: "Aato"
+    val headerTitle = activeChat?.title?.takeIf { it != "New chat" } ?: "aato"
     val showLiveStatusSubtitle = runningThisChat || needsYou || !hasKey || !controlReady
     val statusLine = when {
         runningThisChat -> {
@@ -854,107 +857,270 @@ fun StreamScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = dockBottomExtraDp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Active Skydive Live Voice strip (real-time waveform + captions + Mute / End)
+            // Active Live Voice Call Card (expandable with live audio device picker, waveform, captions, Mute / End)
             AnimatedVisibility(
                 visible = liveVoice.active,
                 enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(AatoMotion.FAST_MS)),
                 exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(AatoMotion.FAST_MS)),
             ) {
-                Row(
+                var liveCallExpanded by remember { mutableStateOf(true) }
+                var liveMics by remember(ctx, liveVoice.active, prefsVersion) {
+                    mutableStateOf(AudioInputRouter.listAvailableMicrophones(ctx))
+                }
+                val btAudioGranted = remember(ctx, prefsVersion, liveMics) {
+                    AudioInputRouter.hasBluetoothConnectPermission(ctx)
+                }
+                val currentMicPref = remember(prefsVersion) { app.prefs.asrMicDevice }
+
+                DisposableEffect(ctx, liveVoice.active) {
+                    if (!liveVoice.active) {
+                        onDispose {}
+                    } else {
+                        liveMics = AudioInputRouter.listAvailableMicrophones(ctx)
+                        val obs = AudioInputRouter.registerDeviceObserver(ctx) {
+                            liveMics = AudioInputRouter.listAvailableMicrophones(ctx)
+                        }
+                        onDispose { runCatching { obs.close() } }
+                    }
+                }
+
+                val autoResolved = remember(liveMics) {
+                    AudioInputSelector.select(liveMics, AudioInputSelector.PREF_AUTO)
+                }
+                val activeDeviceLabel = liveVoice.activeMicLabel.ifBlank { autoResolved.displayLabel }
+                val rms = if (liveVoice.muted) 0f else liveVoice.rms.coerceIn(0f, 1f)
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .boneSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            background = if (liveVoice.muted) AatoColors.SurfaceRaised else AatoColors.EmeraldTint,
+                            shape = RoundedCornerShape(22.dp),
+                            background = if (liveVoice.muted) AatoColors.SurfaceRaised else AatoColors.Surface,
                             border = if (liveVoice.muted) AatoColors.SurfaceBorder else AatoColors.EmeraldStroke,
                         )
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                         .testTag("aato_live_voice_strip"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // 4 audio-reactive waveform bars
-                    val rms = if (liveVoice.muted) 0f else liveVoice.rms.coerceIn(0f, 1f)
-                    val barScales = listOf(0.55f, 1.0f, 0.78f, 0.45f)
+                    // Header row: waveform + live status/caption + expand toggle + Mute + End
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                        modifier = Modifier.height(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        barScales.forEach { mult ->
-                            val h by animateDpAsState(
-                                targetValue = (4f + (rms * 14f * mult)).dp,
-                                animationSpec = tween(durationMillis = 80),
-                                label = "skydive_bar_$mult",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(h)
-                                    .clip(CircleShape)
-                                    .background(if (liveVoice.muted) AatoColors.Muted else AatoColors.Emerald),
-                            )
+                        val barScales = listOf(0.45f, 0.82f, 1.0f, 0.75f, 0.42f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                            modifier = Modifier
+                                .height(22.dp)
+                                .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                    liveCallExpanded = !liveCallExpanded
+                                },
+                        ) {
+                            barScales.forEach { mult ->
+                                val h by animateDpAsState(
+                                    targetValue = (4f + (rms * 17f * mult)).dp,
+                                    animationSpec = tween(durationMillis = 75),
+                                    label = "skydive_bar_$mult",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(h)
+                                        .clip(CircleShape)
+                                        .background(if (liveVoice.muted) AatoColors.Muted else AatoColors.Emerald),
+                                )
+                            }
                         }
-                    }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                liveVoice.partial.isNotBlank() -> "\"${liveVoice.partial}\""
-                                liveVoice.muted -> "Live voice · Muted"
-                                else -> liveVoice.status.ifBlank { "Live · speak anytime" }
-                            },
-                            style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = AatoColors.Ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (liveVoice.error != null) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .aatoPress(pressedScale = 0.98f, haptic = false) {
+                                    liveCallExpanded = !liveCallExpanded
+                                },
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
-                                text = liveVoice.error.orEmpty(),
+                                text = when {
+                                    liveVoice.partial.isNotBlank() -> "\"${liveVoice.partial}\""
+                                    liveVoice.muted -> "Voice call · Muted"
+                                    else -> liveVoice.status.ifBlank { "Voice call · Listening" }
+                                },
+                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = AatoColors.Ink,
+                                maxLines = if (liveCallExpanded) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = liveVoice.error?.takeIf { it.isNotBlank() }
+                                    ?: "$activeDeviceLabel${if (liveVoice.isBluetoothMic) " · Voice call" else ""}",
                                 style = AatoTypography.bodySmall.copy(fontSize = 11.sp),
-                                color = AatoColors.Amber,
+                                color = if (liveVoice.error != null) AatoColors.Amber else AatoColors.SubInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
 
-                    Box(
-                        modifier = Modifier
-                            .boneSurface(
-                                shape = CircleShape,
-                                background = AatoColors.Surface,
-                                border = AatoColors.SurfaceBorder,
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(AatoColors.Canvas)
+                                .aatoPress(pressedScale = 0.90f, haptic = true) {
+                                    liveCallExpanded = !liveCallExpanded
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChevronIcon(
+                                direction = if (liveCallExpanded) "down" else "up",
+                                color = AatoColors.SubInk,
+                                size = 12.dp,
                             )
-                            .aatoPress(pressedScale = 0.94f, haptic = true) {
-                                AatoLiveVoiceService.toggleMute(ctx)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                            .testTag("aato_live_voice_mute"),
-                    ) {
-                        Text(
-                            text = if (liveVoice.muted) "Unmute" else "Mute",
-                            style = AatoTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = AatoColors.Ink,
-                        )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .boneSurface(
+                                    shape = CircleShape,
+                                    background = if (liveVoice.muted) AatoColors.Primary else AatoColors.Canvas,
+                                    border = if (liveVoice.muted) Color.Transparent else AatoColors.SurfaceBorder,
+                                )
+                                .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                    AatoLiveVoiceService.toggleMute(ctx)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                .testTag("aato_live_voice_mute"),
+                        ) {
+                            Text(
+                                text = if (liveVoice.muted) "Unmute" else "Mute",
+                                style = AatoTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (liveVoice.muted) AatoColors.OnPrimary else AatoColors.Ink,
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(AatoColors.DangerTint)
+                                .aatoPress(pressedScale = 0.90f, haptic = true) {
+                                    AatoLiveVoiceService.stopLive(ctx)
+                                }
+                                .testTag("aato_live_voice_end"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CloseIcon(color = AatoColors.Danger, size = 11.dp)
+                        }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(AatoColors.Surface)
-                            .aatoPress(pressedScale = 0.90f, haptic = true) {
-                                AatoLiveVoiceService.stopLive(ctx)
-                            }
-                            .testTag("aato_live_voice_end"),
-                        contentAlignment = Alignment.Center,
+                    // Expanded live call drawer: audio level bar + inline mic device switcher
+                    AnimatedVisibility(
+                        visible = liveCallExpanded,
+                        enter = expandVertically() + fadeIn(tween(AatoMotion.FAST_MS)),
+                        exit = shrinkVertically() + fadeOut(tween(AatoMotion.FAST_MS)),
                     ) {
-                        CloseIcon(color = AatoColors.SubInk, size = 11.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val levelFrac by animateFloatAsState(
+                                targetValue = if (liveVoice.muted) 0f else rms.coerceIn(0.03f, 1f),
+                                animationSpec = tween(75),
+                                label = "live_call_level",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(AatoColors.Canvas),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(levelFrac)
+                                        .height(3.dp)
+                                        .clip(CircleShape)
+                                        .background(if (liveVoice.muted) AatoColors.Muted else AatoColors.Emerald),
+                                )
+                            }
+
+                            val micOptions = remember(liveMics, autoResolved) {
+                                val opts = mutableListOf(
+                                    AudioInputSelector.PREF_AUTO to "Auto (${autoResolved.displayLabel})",
+                                )
+                                for (dev in liveMics) {
+                                    if (dev.kind != AudioInputSelector.DeviceKind.BUILTIN_MIC) {
+                                        opts.add(dev.stableKey to dev.displayLabel)
+                                    }
+                                }
+                                opts.add(AudioInputSelector.PREF_BUILTIN to "Built-in mic")
+                                opts
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for ((key, label) in micOptions) {
+                                    val selected = currentMicPref.equals(key, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .boneSurface(
+                                                shape = CircleShape,
+                                                background = if (selected) AatoColors.Primary else AatoColors.Canvas,
+                                                border = if (selected) Color.Transparent else AatoColors.SurfaceBorder,
+                                            )
+                                            .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                                AatoLiveVoiceService.switchMicDevice(ctx, key)
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = AatoTypography.labelSmall.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) AatoColors.OnPrimary else AatoColors.SubInk,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (!btAudioGranted) {
+                                    Box(
+                                        modifier = Modifier
+                                            .boneSurface(
+                                                shape = CircleShape,
+                                                background = AatoColors.Canvas,
+                                                border = AatoColors.Amber.copy(alpha = 0.45f),
+                                            )
+                                            .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                                app.prefs.askedBluetoothAudioPerm = true
+                                                micPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Allow Bluetooth",
+                                            style = AatoTypography.labelSmall.copy(fontSize = 11.5.sp),
+                                            color = AatoColors.Amber,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (liveVoice.lastUtterance.isNotBlank()) {
+                                Text(
+                                    text = "Heard: \"${liveVoice.lastUtterance}\"",
+                                    style = AatoTypography.bodySmall.copy(fontSize = 11.sp),
+                                    color = AatoColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1134,9 +1300,9 @@ fun StreamScreen(
                         if (input.text.isEmpty()) {
                             Text(
                                 text = when {
-                                    runningThisChat -> "Steer Aato mid-run…"
+                                    runningThisChat -> "Steer aato mid-run…"
                                     attachedImage != null -> "Ask about this image…"
-                                    else -> "Message Aato or type /…"
+                                    else -> "Message aato or type /…"
                                 },
                                 style = AatoTypography.bodyMedium,
                                 color = AatoColors.SubInk,
@@ -1370,7 +1536,7 @@ private fun EmptyCompanionState(
                             if (shizukuReady) {
                                 onQuickPrompt("Open Settings and check my battery level and storage usage.")
                             } else {
-                                onQuickPrompt("Walk me step by step through starting Shizuku on Android and setting up Aato's notification shade dock and permissions.")
+                                onQuickPrompt("Walk me step by step through starting Shizuku on Android and setting up aato's notification shade dock and permissions.")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -2353,7 +2519,7 @@ private fun StreamItem(
                                 .aatoPress(pressedScale = 0.93f) {
                                     AatoHaptics.confirm(view)
                                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Aato", fullText))
+                                    cm.setPrimaryClip(ClipData.newPlainText("aato", fullText))
                                     copied = true
                                 }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),

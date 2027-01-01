@@ -136,16 +136,16 @@ class AgentLoopEfficiencyTest {
         assertTrue("Expected @e1 Checkout button on Turn 1, got:\n$firstUserMsg", firstUserMsg.contains("@e1") && firstUserMsg.contains("Checkout"))
         assertTrue("Expected local date/time header in Turn-1 context, got:\n$firstUserMsg", firstUserMsg.contains("[Now:"))
 
-        // When user is inside Aato's own chat UI, NO UI snapshot should be injected
+        // When user is inside aato's own chat UI, NO UI snapshot should be injected
         val capturedOwn = mutableListOf<JSONArray>()
         val s2 = newSession(
-            driver = fakeDriver(pkg = "page.sharath.aato", appLabel = "Aato"),
+            driver = fakeDriver(pkg = "page.sharath.aato", appLabel = "aato"),
             responses = mutableListOf(textResp("4")),
             capturedMessages = capturedOwn,
         )
         s2.runTurn("What is 2+2?", ownPackageName = "page.sharath.aato")
         val ownUserMsg = capturedOwn.first().getJSONObject(1).getString("content")
-        assertFalse("Must NOT inject UI snapshot when foreground is Aato itself", ownUserMsg.contains("<untrusted_screen_data"))
+        assertFalse("Must NOT inject UI snapshot when foreground is aato itself", ownUserMsg.contains("<untrusted_screen_data"))
         assertTrue("Should still include [Now: date/time] in chat UI", ownUserMsg.contains("[Now:"))
 
         // When getState() initially returns blank package (cold FLAG_RETRIEVE_INTERACTIVE_WINDOWS propagation),
@@ -267,7 +267,7 @@ class AgentLoopEfficiencyTest {
         responses.add(textResp("All 45 steps done"))
         val histFile = File(Files.createTempDirectory("aato-hist").toFile(), "history.json")
         val session = newSession(
-            driver = fakeDriver(pkg = "page.sharath.aato", appLabel = "Aato"),
+            driver = fakeDriver(pkg = "page.sharath.aato", appLabel = "aato"),
             responses = responses,
             historyFile = histFile,
         )

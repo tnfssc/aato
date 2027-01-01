@@ -1053,7 +1053,7 @@ fun VoiceAsrSheet(
                 AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
 
                 Text(
-                    text = "Tap the Floating Orb or hold Power to summon the Live Voice bar. Tap the animated bars to mute, tap the keyboard icon to type inline, or long-press the Orb for full chat. Say \"Stop Aato\" anytime to halt.",
+                    text = "Tap the Floating Orb or hold Power to summon the Live Voice bar. Tap the animated bars to mute, tap the keyboard icon to type inline, or long-press the Orb for full chat. Say \"Stop aato\" anytime to halt.",
                     style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
                     color = AatoColors.SubInk,
                 )

@@ -1,11 +1,11 @@
 package page.sharath.aato.core
 
 /**
- * Pure-JVM decision policy governing how Aato responds when a protected banking app is in the
+ * Pure-JVM decision policy governing how aato responds when a protected banking app is in the
  * foreground across idle and live sessions.
  *
  * - While **idle** (`!isLiveSession`):
- *   - If `autoPauseEnabled` (and not dismissed for this bank visit): auto-pause Aato immediately
+ *   - If `autoPauseEnabled` (and not dismissed for this bank visit): auto-pause aato immediately
  *     and post the re-enable notification.
  *   - Else if `hideOverlayEnabled`: hide idle floating overlays to prevent obscured-touch blocks.
  * - While **live** (agent run active, Skydive live voice/bar open, Ask/Takeover active, floating

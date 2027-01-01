@@ -1,7 +1,7 @@
 package page.sharath.aato.core
 
 /**
- * Quote-aware parser for Aato's in-process fast-path CLI chains (`phone`, `data`, `history`).
+ * Quote-aware parser for aato's in-process fast-path CLI chains (`phone`, `data`, `history`).
  *
  * Allows quoted currency (`"$50"`), semicolons, pipes, newlines, escapes (`\"`), and empty
  * quoted strings (`""`) to execute in-process without falling back to `/system/bin/sh` (where
