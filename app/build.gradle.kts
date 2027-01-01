@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "2.0.1"
-val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_020_001_999
+val aatoVersionName = (findProperty("aatoVersionName") as String?) ?: "2.0.2"
+val aatoVersionCode = (findProperty("aatoVersionCode") as String?)?.toIntOrNull() ?: 1_020_002_999
 val aatoAppIdSuffix = (findProperty("aatoAppIdSuffix") as String?)?.trim().orEmpty()
 val aatoAppLabel = (findProperty("aatoAppLabel") as String?)?.trim().orEmpty()
 
