@@ -7,12 +7,14 @@ import android.app.KeyguardManager
 import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -26,6 +28,7 @@ import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -42,6 +45,7 @@ import page.sharath.aato.core.SurfaceDriver
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.lang.reflect.InvocationTargetException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -74,7 +78,11 @@ class ShizukuControlService : IShizukuControlService.Stub {
 
     private var handlerThread: HandlerThread? = null
     private var uiAutomation: UiAutomation? = null
-    private var cachedScreenSize: Pair<Int, Int>? = null
+    private var uiAutomationConnection: Any? = null
+    private var lastDisconnectAtMs: Long = 0L
+
+    @Volatile
+    private var lastKnownScreenSize: Pair<Int, Int>? = null
 
     private val watchdogExec = Executors.newSingleThreadScheduledExecutor()
     private var idleDisconnectTask: ScheduledFuture<*>? = null
@@ -121,66 +129,178 @@ class ShizukuControlService : IShizukuControlService.Stub {
         }
     }
 
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
-    private fun ensureUiAutomation(): UiAutomation = synchronized(uaLock) {
-        scheduleIdleDisconnect()
-        uiAutomation?.let { return@synchronized it }
-
-        val ht = HandlerThread("aato-shizuku-uiauto").apply { start() }
-        handlerThread = ht
-
-        val connCls = Class.forName("android.app.UiAutomationConnection")
-        val conn = connCls.getDeclaredConstructor().newInstance()
-        val iConnCls = Class.forName("android.app.IUiAutomationConnection")
-        val ctor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, iConnCls).apply {
-            isAccessible = true
+    private fun unwrapCause(t: Throwable): Throwable {
+        var cur: Throwable = t
+        var hops = 0
+        while (cur is InvocationTargetException && cur.targetException != null && hops < 6) {
+            cur = cur.targetException
+            hops++
         }
-        val ua = ctor.newInstance(ht.looper, conn)
-        val connectMethod = runCatching {
-            UiAutomation::class.java.getDeclaredMethod("connect", Int::class.javaPrimitiveType).apply {
-                isAccessible = true
-            }
-        }.getOrNull()
-        if (connectMethod != null) {
-            connectMethod.invoke(ua, 0)
-        } else {
-            val noArg = UiAutomation::class.java.getDeclaredMethod("connect").apply { isAccessible = true }
-            noArg.invoke(ua)
-        }
+        return cur
+    }
 
-        runCatching {
-            val info = ua.serviceInfo
-            if (info != null) {
-                info.flags = info.flags or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-                info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC or
-                    AccessibilityServiceInfo.FEEDBACK_SPOKEN
-                ua.serviceInfo = info
-            }
+    /**
+     * Ensures no non-parcelable checked exception (such as `InvocationTargetException` or
+     * `ReflectiveOperationException`) ever escapes across AIDL Binder — Android's
+     * `Parcel.writeException` cannot serialize checked exceptions and silently drops them into an
+     * empty reply parcel (`null` return on the client).
+     */
+    private inline fun <T> runBinderSafe(opName: String, block: () -> T): T = try {
+        block()
+    } catch (e: SecurityException) {
+        throw e
+    } catch (e: IllegalStateException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        throw e
+    } catch (t: Throwable) {
+        val root = unwrapCause(t)
+        Log.w(TAG, "$opName failed", root)
+        throw IllegalStateException("$opName failed: ${root.javaClass.simpleName}: ${root.message ?: "unknown"}")
+    }
+
+    private fun isDisconnectedAutomationError(t: Throwable): Boolean {
+        val root = unwrapCause(t)
+        val msg = root.message.orEmpty().lowercase(Locale.ROOT)
+        return msg.contains("not connected") ||
+            msg.contains("already disconnected") ||
+            msg.contains("error while connecting") ||
+            msg.contains("uiautomation") ||
+            root is android.os.DeadObjectException
+    }
+
+    private inline fun <T> withUiAutomation(block: (UiAutomation) -> T): T {
+        val firstUa = ensureUiAutomation()
+        return try {
+            block(firstUa)
+        } catch (t: Throwable) {
+            if (!isDisconnectedAutomationError(t)) throw t
+            Log.w(TAG, "UiAutomation call failed with disconnect error; reconnecting once", unwrapCause(t))
+            disconnectAutomation()
+            val retryUa = ensureUiAutomation()
+            block(retryUa)
         }
-        runCatching { Thread.sleep(50L) }
-        uiAutomation = ua
-        ua
     }
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
-    override fun disconnectAutomation() = synchronized(uaLock) {
-        idleDisconnectTask?.cancel(false)
-        idleDisconnectTask = null
-        clearCachedNodes()
-        uiAutomation?.let { ua ->
+    private fun cleanupConnectionHandles(ua: UiAutomation?, conn: Any?, ht: HandlerThread?) {
+        if (ua != null) {
             runCatching {
                 val m = UiAutomation::class.java.getDeclaredMethod("disconnect").apply { isAccessible = true }
                 m.invoke(ua)
-            }.onFailure { Log.w(TAG, "UiAutomation.disconnect failed", it) }
+            }.onFailure { Log.w(TAG, "UiAutomation.disconnect failed", unwrapCause(it)) }
         }
-        uiAutomation = null
-        handlerThread?.let { ht ->
+        if (conn != null) {
+            runCatching {
+                val m = conn.javaClass.getDeclaredMethod("disconnect").apply { isAccessible = true }
+                m.invoke(conn)
+            }
+            runCatching {
+                val m = conn.javaClass.getDeclaredMethod("shutdown").apply { isAccessible = true }
+                m.invoke(conn)
+            }
+        }
+        if (ht != null) {
             runCatching { ht.quitSafely() }
         }
+    }
+
+    private fun teardownAutomationLocked() {
+        idleDisconnectTask?.cancel(false)
+        idleDisconnectTask = null
+        clearCachedNodes()
+        val ua = uiAutomation
+        val conn = uiAutomationConnection
+        val ht = handlerThread
+        uiAutomation = null
+        uiAutomationConnection = null
         handlerThread = null
+        if (ua != null || conn != null || ht != null) {
+            cleanupConnectionHandles(ua, conn, ht)
+            lastDisconnectAtMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
+    private fun ensureUiAutomation(): UiAutomation = synchronized(uaLock) {
+        scheduleIdleDisconnect()
+        val existing = uiAutomation
+        if (existing != null) {
+            val healthy = runCatching { existing.serviceInfo != null }.getOrDefault(false)
+            if (healthy) return@synchronized existing
+            Log.w(TAG, "Cached UiAutomation unhealthy/disconnected; tearing down before reconnect")
+            teardownAutomationLocked()
+        }
+
+        // Brief settle after disconnect so Android 12 / HarmonyOS AMS finishes async unregistration
+        val sinceDisconnect = SystemClock.elapsedRealtime() - lastDisconnectAtMs
+        if (lastDisconnectAtMs > 0L && sinceDisconnect in 0L until POST_DISCONNECT_SETTLE_MS) {
+            runCatching { Thread.sleep(POST_DISCONNECT_SETTLE_MS - sinceDisconnect) }
+        }
+
+        val retryBackoffsMs = longArrayOf(250L, 600L)
+        var lastError: Throwable? = null
+        for (attempt in 0..retryBackoffsMs.size) {
+            var ht: HandlerThread? = null
+            var conn: Any? = null
+            var ua: UiAutomation? = null
+            try {
+                ht = HandlerThread("aato-shizuku-uiauto").apply { start() }
+                val connCls = Class.forName("android.app.UiAutomationConnection")
+                conn = connCls.getDeclaredConstructor().newInstance()
+                val iConnCls = Class.forName("android.app.IUiAutomationConnection")
+                val ctor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, iConnCls).apply {
+                    isAccessible = true
+                }
+                ua = ctor.newInstance(ht.looper, conn)
+                val connectMethod = runCatching {
+                    UiAutomation::class.java.getDeclaredMethod("connect", Int::class.javaPrimitiveType).apply {
+                        isAccessible = true
+                    }
+                }.getOrNull()
+                if (connectMethod != null) {
+                    connectMethod.invoke(ua, 0)
+                } else {
+                    val noArg = UiAutomation::class.java.getDeclaredMethod("connect").apply { isAccessible = true }
+                    noArg.invoke(ua)
+                }
+
+                runCatching {
+                    val info = ua.serviceInfo
+                    if (info != null) {
+                        info.flags = info.flags or
+                            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC or
+                            AccessibilityServiceInfo.FEEDBACK_SPOKEN
+                        ua.serviceInfo = info
+                    }
+                }
+                runCatching { Thread.sleep(50L) }
+                handlerThread = ht
+                uiAutomationConnection = conn
+                uiAutomation = ua
+                return@synchronized ua
+            } catch (t: Throwable) {
+                val root = unwrapCause(t)
+                lastError = root
+                Log.w(TAG, "ensureUiAutomation attempt ${attempt + 1} failed: ${root.javaClass.simpleName}: ${root.message}")
+                cleanupConnectionHandles(ua, conn, ht)
+                lastDisconnectAtMs = SystemClock.elapsedRealtime()
+                if (attempt < retryBackoffsMs.size) {
+                    runCatching { Thread.sleep(retryBackoffsMs[attempt]) }
+                }
+            }
+        }
+        val err = lastError
+        throw IllegalStateException(
+            "UiAutomation connect failed: ${err?.javaClass?.simpleName ?: "Unknown"}: ${err?.message ?: "unavailable"}",
+        )
+    }
+
+    override fun disconnectAutomation() = synchronized(uaLock) {
+        teardownAutomationLocked()
     }
 
     private fun isDeviceLocked(): Boolean {
@@ -196,34 +316,52 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     private fun screenSize(): Pair<Int, Int> {
-        cachedScreenSize?.let { return it }
         val c = ctx
         if (c != null) {
-            val fromWm = runCatching {
-                val wm = c.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            // Query live display bounds via DisplayManager + display context so tablet rotation
+            // (portrait <-> landscape on MatePad, foldables, etc.) is always reflected immediately.
+            val fromDisplayCtx = runCatching {
+                val dm = c.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+                val wm = if (display != null) {
+                    c.createDisplayContext(display).getSystemService(WindowManager::class.java)
+                } else {
+                    c.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                }
                 val b = wm?.maximumWindowMetrics?.bounds
                 if (b != null && b.width() > 0 && b.height() > 0) b.width() to b.height() else null
             }.getOrNull()
-            if (fromWm != null) {
-                cachedScreenSize = fromWm
-                return fromWm
+            if (fromDisplayCtx != null) {
+                lastKnownScreenSize = fromDisplayCtx
+                return fromDisplayCtx
             }
         }
-        // Fallback via `wm size` when running in a non-visual system Context or headless app_process
+        // Fallback via `wm size` + live display rotation when running in a headless app_process
         val parsed = runCatching {
             val proc = Runtime.getRuntime().exec(arrayOf("wm", "size"))
             val out = BufferedReader(InputStreamReader(proc.inputStream)).readText()
-            proc.waitFor()
+            proc.waitFor(2, TimeUnit.SECONDS)
             val matches = Regex("(\\d+)x(\\d+)").findAll(out).toList()
             val m = matches.lastOrNull()
             if (m != null) {
-                m.groupValues[1].toInt() to m.groupValues[2].toInt()
+                var w = m.groupValues[1].toInt()
+                var h = m.groupValues[2].toInt()
+                val rot = runCatching {
+                    val dm = c?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                }.getOrNull()
+                if ((rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) && w > 0 && h > 0) {
+                    val tmp = w
+                    w = h
+                    h = tmp
+                }
+                w to h
             } else {
                 null
             }
         }.getOrNull()
-        val pair = parsed ?: (1080 to 2400)
-        cachedScreenSize = pair
+        val pair = parsed ?: lastKnownScreenSize ?: (1080 to 2400)
+        lastKnownScreenSize = pair
         return pair
     }
 
@@ -310,44 +448,42 @@ class ShizukuControlService : IShizukuControlService.Stub {
         put("imeVisible", state.imeVisible)
     }
 
-    override fun getStateJson(): String {
+    override fun getStateJson(): String = runBinderSafe("getStateJson") {
         val (sw, sh) = screenSize()
         if (isDeviceLocked()) {
-            return stateToJson(
+            return@runBinderSafe stateToJson(
                 SurfaceDriver.SurfaceState("", "", "", Display.DEFAULT_DISPLAY, sw, sh, false),
             ).toString()
         }
-        val ua = ensureUiAutomation()
-        val wins = runCatching { ua.windows }.getOrDefault(emptyList())
+        val wins = withUiAutomation { ua -> ua.windows.orEmpty() }
         val roots = HashMap<Int, AccessibilityNodeInfo>(wins.size.coerceAtLeast(4))
         val st = buildState(wins, sw, sh, roots)
-        return stateToJson(st).toString()
+        stateToJson(st).toString()
     }
 
-    override fun captureSnapshotJson(includeAll: Boolean, ownPackageName: String?): String {
+    override fun captureSnapshotJson(includeAll: Boolean, ownPackageName: String?): String = runBinderSafe("captureSnapshotJson") {
         val t0 = System.nanoTime()
         val ownPkg = ownPackageName.orEmpty()
         val (sw, sh) = screenSize()
         if (isDeviceLocked()) {
-            return buildBlockedSnapshotJson(
+            return@runBinderSafe buildBlockedSnapshotJson(
                 SurfaceDriver.SurfaceState("", "", "", Display.DEFAULT_DISPLAY, sw, sh, false),
                 (System.nanoTime() - t0) / 1e6,
                 "Device is locked — Aato does not operate on the lockscreen.",
             )
         }
-        val ua = ensureUiAutomation()
-        val rawWins = runCatching { ua.windows }.getOrDefault(emptyList())
+        val rawWins = withUiAutomation { ua -> ua.windows.orEmpty() }
         val prefetchedRoots = HashMap<Int, AccessibilityNodeInfo>(rawWins.size.coerceAtLeast(4))
         val state = buildState(rawWins, sw, sh, prefetchedRoots, ownPackageName = "")
         if (ownPkg.isNotBlank() && state.packageName == ownPkg && !includeAll) {
-            return buildBlockedSnapshotJson(
+            return@runBinderSafe buildBlockedSnapshotJson(
                 state,
                 (System.nanoTime() - t0) / 1e6,
                 "Foreground window is Aato's own chat UI. Your conversation history is already in your messages — do NOT inspect or scroll Aato itself. Use `phone open <app>` or `data ...` instead.",
             )
         }
         if (policy.isBlocked(state.packageName)) {
-            return buildBlockedSnapshotJson(
+            return@runBinderSafe buildBlockedSnapshotJson(
                 state,
                 (System.nanoTime() - t0) / 1e6,
                 "Access to ${state.appLabel.ifBlank { state.packageName }} is blocked by Aato's safety policy.",
@@ -451,7 +587,9 @@ class ShizukuControlService : IShizukuControlService.Stub {
             refPackages[el.ref] = pe.sourcePackage
             refMeta[el.ref] = el.stableUid to el.viewId
             nodeMap[pe.sourceIdentityHash]?.let { src ->
-                refNodes[el.ref] = AccessibilityNodeInfo(src)
+                runCatching { AccessibilityNodeInfo(src) }.getOrNull()?.let { copy ->
+                    refNodes[el.ref] = copy
+                }
             }
             elArr.put(
                 JSONObject().apply {
@@ -485,7 +623,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
         lastPrunedElements = cachedEls
 
         val elapsedMs = (System.nanoTime() - t0) / 1e6
-        return JSONObject().apply {
+        JSONObject().apply {
             put("state", stateToJson(state))
             put("elements", elArr)
             put("elapsedMs", elapsedMs)
@@ -558,7 +696,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
             val stateDesc = policy.redactSensitiveText(rawStateDesc)
             val viewId = node.viewIdResourceName.orEmpty()
 
-            val actions = node.actionList
+            val actions = runCatching { node.actionList }.getOrNull().orEmpty()
             val hasClickAction = node.isClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
             val canScrollUp = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id }
             val canScrollDown = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id }
@@ -650,10 +788,63 @@ class ShizukuControlService : IShizukuControlService.Stub {
         }
     }
 
+    private fun captureViaScreencap(): Bitmap? {
+        var proc: java.lang.Process? = null
+        return try {
+            proc = ProcessBuilder("/system/bin/screencap", "-p").start()
+            val out = ByteArrayOutputStream()
+            val reader = Thread {
+                runCatching {
+                    val buf = ByteArray(16_384)
+                    val input = proc.inputStream
+                    var total = 0
+                    while (total < MAX_SCREENCAP_BYTES) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                }
+            }.apply { start() }
+            val finished = proc.waitFor(4, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                reader.join(300)
+                return null
+            }
+            reader.join(500)
+            val bytes = out.toByteArray()
+            if (proc.exitValue() != 0 || bytes.size < 64) {
+                null
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "screencap -p fallback failed", t)
+            null
+        } finally {
+            runCatching { proc?.destroy() }
+        }
+    }
+
+    /**
+     * Captures the screen via `UiAutomation.takeScreenshot()` first, automatically reconnecting
+     * on stale automation errors, and falling back to UID 2000 `/system/bin/screencap -p` when
+     * OEM frameworks (e.g. HarmonyOS tablets / multi-window) return null from `takeScreenshot()`.
+     */
+    private fun captureScreenBitmap(): Bitmap? {
+        val fromUa = runCatching {
+            withUiAutomation { ua -> ua.takeScreenshot() }
+        }.onFailure { err ->
+            Log.w(TAG, "UiAutomation.takeScreenshot failed; trying screencap fallback", unwrapCause(err))
+        }.getOrNull()
+        if (fromUa != null) return fromUa
+        return captureViaScreencap()
+    }
+
     override fun captureScreenshotJpeg(maxWidth: Int, quality: Int): ByteArray {
         if (isDeviceLocked()) return ByteArray(0)
-        val ua = ensureUiAutomation()
-        val raw = runCatching { ua.takeScreenshot() }.getOrNull() ?: return ByteArray(0)
+        val raw = captureScreenBitmap() ?: return ByteArray(0)
         var swBitmap: Bitmap? = null
         var scaled: Bitmap? = null
         var mutable: Bitmap? = null
@@ -701,8 +892,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
         quality: Int,
     ): ByteArray {
         if (isDeviceLocked()) return ByteArray(0)
-        val ua = ensureUiAutomation()
-        val raw = runCatching { ua.takeScreenshot() }.getOrNull() ?: return ByteArray(0)
+        val raw = captureScreenBitmap() ?: return ByteArray(0)
         var swBitmap: Bitmap? = null
         var crop: Bitmap? = null
         var finalBm: Bitmap? = null
@@ -834,15 +1024,14 @@ class ShizukuControlService : IShizukuControlService.Stub {
         return ok1 && ok2
     }
 
-    override fun tapRef(ref: String, longPress: Boolean, approved: Boolean): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+    override fun tapRef(ref: String, longPress: Boolean, approved: Boolean): String = runBinderSafe("tapRef") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val key = ref.trim()
         val label = refLabels[key].orEmpty()
         val pkg = refPackages[key].orEmpty()
         policy.checkActionAllowed(pkg, label, approved)?.let { reason ->
-            return "BLOCKED: $reason"
+            return@runBinderSafe "BLOCKED: $reason"
         }
-        val ua = ensureUiAutomation()
         val (sw, sh) = screenSize()
         var bounds = refBounds[key]
         val node = refNodes[key]
@@ -854,16 +1043,16 @@ class ShizukuControlService : IShizukuControlService.Stub {
                 refBounds[key] = bounds
             }
         }
-        if (bounds == null) return "Unknown ref $key (run `phone snap` first)"
+        if (bounds == null) return@runBinderSafe "Unknown ref $key (run `phone snap` first)"
 
         val cx = bounds.centerX.toFloat().coerceIn(2f, (sw - 2).toFloat())
         val cy = bounds.centerY.toFloat().coerceIn(2f, (sh - 2).toFloat())
-        val ok = injectTouchTap(ua, cx, cy, longPress)
+        val ok = withUiAutomation { ua -> injectTouchTap(ua, cx, cy, longPress) }
         if (!ok && node != null && !longPress) {
             val clicked = performClickOnNodeOrAncestor(node)
-            if (clicked) return "Clicked $key ($label)"
+            if (clicked) return@runBinderSafe "Clicked $key ($label)"
         }
-        return if (ok) {
+        if (ok) {
             "${if (longPress) "Long-pressed" else "Tapped"} $key (${label.take(40)}) at (${cx.roundToInt()},${cy.roundToInt()})"
         } else {
             "Failed to tap $key"
@@ -874,55 +1063,55 @@ class ShizukuControlService : IShizukuControlService.Stub {
         var cur: AccessibilityNodeInfo? = node
         var hops = 0
         while (cur != null && hops < 6) {
-            if (cur.isClickable || cur.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
+            val acts = runCatching { cur.actionList }.getOrNull().orEmpty()
+            if (cur.isClickable || acts.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
                 if (runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
                     return true
                 }
             }
-            cur = cur.parent
+            cur = runCatching { cur.parent }.getOrNull()
             hops++
         }
         return false
     }
 
-    override fun clickRef(ref: String, approved: Boolean): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+    override fun clickRef(ref: String, approved: Boolean): String = runBinderSafe("clickRef") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val key = ref.trim()
         val label = refLabels[key].orEmpty()
         val pkg = refPackages[key].orEmpty()
         policy.checkActionAllowed(pkg, label, approved)?.let { reason ->
-            return "BLOCKED: $reason"
+            return@runBinderSafe "BLOCKED: $reason"
         }
         val node = refNodes[key]
         if (node != null && runCatching { node.refresh() }.getOrDefault(false)) {
             if (performClickOnNodeOrAncestor(node)) {
-                return "Clicked $key (${label.take(40)})"
+                return@runBinderSafe "Clicked $key (${label.take(40)})"
             }
         }
-        return tapRef(key, longPress = false, approved = true)
+        tapRef(key, longPress = false, approved = true)
     }
 
-    override fun tapPoint(x: Int, y: Int, longPress: Boolean): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
-        val ua = ensureUiAutomation()
+    override fun tapPoint(x: Int, y: Int, longPress: Boolean): String = runBinderSafe("tapPoint") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val (px, py) = resolvePoint(x, y, sw, sh)
-        val ok = injectTouchTap(ua, px, py, longPress)
-        return if (ok) {
+        val ok = withUiAutomation { ua -> injectTouchTap(ua, px, py, longPress) }
+        if (ok) {
             "${if (longPress) "Long-pressed" else "Tapped"} (${px.roundToInt()},${py.roundToInt()})"
         } else {
             "Failed to tap ($x,$y)"
         }
     }
 
-    override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+    override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String = runBinderSafe("typeInto") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val ua = ensureUiAutomation()
         val key = ref.trim()
         val (sw, sh) = screenSize()
         val node = refNodes[key]
         val bounds = refBounds[key]
-        if (node == null && bounds == null) return "Unknown ref $key (run `phone snap` first)"
+        if (node == null && bounds == null) return@runBinderSafe "Unknown ref $key (run `phone snap` first)"
 
         if (node != null) {
             runCatching { node.refresh() }
@@ -968,16 +1157,15 @@ class ShizukuControlService : IShizukuControlService.Stub {
                 injectKeyCode(ua, KeyEvent.KEYCODE_ENTER)
             }
         }
-        return if (landed) {
+        if (landed) {
             "Typed ${text.length} chars into $key${if (submit) " + submitted" else ""}"
         } else {
             "Failed to type into $key"
         }
     }
 
-    override fun swipe(direction: String, distanceRatio: Float, durationMs: Long, targetRef: String?): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
-        val ua = ensureUiAutomation()
+    override fun swipe(direction: String, distanceRatio: Float, durationMs: Long, targetRef: String?): String = runBinderSafe("swipe") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val dir = direction.trim().lowercase(Locale.ROOT)
         val rect = targetRef?.takeIf { it.isNotBlank() }?.let { refBounds[it] }
@@ -998,44 +1186,45 @@ class ShizukuControlService : IShizukuControlService.Stub {
             "down" -> listOf(cx, (cy - spanY / 2f).coerceAtLeast(40f), cx, (cy + spanY / 2f).coerceAtMost(sh - 40f))
             "left" -> listOf((cx + spanX / 2f).coerceAtMost(sw - 30f), cy, (cx - spanX / 2f).coerceAtLeast(30f), cy)
             "right" -> listOf((cx - spanX / 2f).coerceAtLeast(30f), cy, (cx + spanX / 2f).coerceAtMost(sw - 30f), cy)
-            else -> return "Unsupported swipe direction: $direction"
+            else -> return@runBinderSafe "Unsupported swipe direction: $direction"
         }
-        val ok = injectSmoothSwipe(ua, x1, y1, x2, y2, durationMs.coerceIn(180L, 1_200L))
-        return if (ok) "Swiped $dir" else "Failed to swipe $dir"
+        val ok = withUiAutomation { ua -> injectSmoothSwipe(ua, x1, y1, x2, y2, durationMs.coerceIn(180L, 1_200L)) }
+        if (ok) "Swiped $dir" else "Failed to swipe $dir"
     }
 
-    override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
-        val ua = ensureUiAutomation()
+    override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String = runBinderSafe("swipeCoords") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val (sw, sh) = screenSize()
         val (px1, py1) = resolvePoint(x1, y1, sw, sh)
         val (px2, py2) = resolvePoint(x2, y2, sw, sh)
-        val ok = injectSmoothSwipe(ua, px1, py1, px2, py2, durationMs)
-        return if (ok) "Swiped ($x1,$y1)->($x2,$y2)" else "Failed to swipe ($x1,$y1)->($x2,$y2)"
+        val ok = withUiAutomation { ua -> injectSmoothSwipe(ua, px1, py1, px2, py2, durationMs) }
+        if (ok) "Swiped ($x1,$y1)->($x2,$y2)" else "Failed to swipe ($x1,$y1)->($x2,$y2)"
     }
 
-    override fun pressKey(key: String): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
-        val ua = ensureUiAutomation()
-        val ok = when (key.trim().lowercase(Locale.ROOT)) {
-            "back" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-            "home" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            "recents" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-            "notifications" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-            "quick_settings" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-            "enter" -> injectKeyCode(ua, KeyEvent.KEYCODE_ENTER)
-            "del", "backspace" -> injectKeyCode(ua, KeyEvent.KEYCODE_DEL)
-            "tab" -> injectKeyCode(ua, KeyEvent.KEYCODE_TAB)
-            "escape", "esc" -> injectKeyCode(ua, KeyEvent.KEYCODE_ESCAPE)
-            else -> return "Unsupported key: $key (use back|home|recents|notifications|enter)"
+    override fun pressKey(key: String): String = runBinderSafe("pressKey") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+        val normalized = key.trim().lowercase(Locale.ROOT)
+        val ok = withUiAutomation { ua ->
+            when (normalized) {
+                "back" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                "home" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                "recents" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                "notifications" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                "quick_settings" -> ua.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                "enter" -> injectKeyCode(ua, KeyEvent.KEYCODE_ENTER)
+                "del", "backspace" -> injectKeyCode(ua, KeyEvent.KEYCODE_DEL)
+                "tab" -> injectKeyCode(ua, KeyEvent.KEYCODE_TAB)
+                "escape", "esc" -> injectKeyCode(ua, KeyEvent.KEYCODE_ESCAPE)
+                else -> return@runBinderSafe "Unsupported key: $key (use back|home|recents|notifications|enter)"
+            }
         }
-        return if (ok) "Pressed $key" else "Failed key $key"
+        if (ok) "Pressed $key" else "Failed key $key"
     }
 
-    override fun tapText(query: String, exact: Boolean, scroll: Boolean, approved: Boolean): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+    override fun tapText(query: String, exact: Boolean, scroll: Boolean, approved: Boolean): String = runBinderSafe("tapText") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val needle = query.trim()
-        if (needle.isEmpty()) return "Empty query"
+        if (needle.isEmpty()) return@runBinderSafe "Empty query"
         val attempts = if (scroll) 5 else 1
         for (i in 0 until attempts) {
             val found = findNodeMatchingText(needle, exact)
@@ -1043,45 +1232,45 @@ class ShizukuControlService : IShizukuControlService.Stub {
                 val pkg = found.packageName?.toString().orEmpty()
                 val label = found.text?.toString()?.ifBlank { found.contentDescription?.toString() }.orEmpty()
                 policy.checkActionAllowed(pkg, label, approved)?.let { reason ->
-                    return "BLOCKED: $reason"
+                    return@runBinderSafe "BLOCKED: $reason"
                 }
                 val r = Rect()
                 found.getBoundsInScreen(r)
-                val ua = ensureUiAutomation()
                 val (sw, sh) = screenSize()
-                val ok = injectTouchTap(
-                    ua,
-                    r.centerX().toFloat().coerceIn(2f, (sw - 2).toFloat()),
-                    r.centerY().toFloat().coerceIn(2f, (sh - 2).toFloat()),
-                    false,
-                )
-                return if (ok) "Tapped \"$needle\"" else "Failed to tap \"$needle\""
+                val ok = withUiAutomation { ua ->
+                    injectTouchTap(
+                        ua,
+                        r.centerX().toFloat().coerceIn(2f, (sw - 2).toFloat()),
+                        r.centerY().toFloat().coerceIn(2f, (sh - 2).toFloat()),
+                        false,
+                    )
+                }
+                return@runBinderSafe if (ok) "Tapped \"$needle\"" else "Failed to tap \"$needle\""
             }
             if (i < attempts - 1) {
                 swipe("up", 0.55f, 360L, null)
                 runCatching { Thread.sleep(280L) }
             }
         }
-        return "Text not found: \"$needle\""
+        "Text not found: \"$needle\""
     }
 
-    override fun scrollToText(query: String, direction: String, maxSwipes: Int, targetRef: String?): String {
-        if (isDeviceLocked()) return "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
+    override fun scrollToText(query: String, direction: String, maxSwipes: Int, targetRef: String?): String = runBinderSafe("scrollToText") {
+        if (isDeviceLocked()) return@runBinderSafe "BLOCKED: Device is locked — Aato does not operate on the lockscreen."
         val needle = query.trim()
-        if (needle.isEmpty()) return "Empty query"
-        if (peekWindowsForText(needle)) return "Found \"$needle\" on screen"
+        if (needle.isEmpty()) return@runBinderSafe "Empty query"
+        if (peekWindowsForText(needle)) return@runBinderSafe "Found \"$needle\" on screen"
         val limit = maxSwipes.coerceIn(1, 15)
         for (i in 1..limit) {
             swipe(direction, 0.55f, 360L, targetRef)
             runCatching { Thread.sleep(300L) }
-            if (peekWindowsForText(needle)) return "Found \"$needle\" after $i swipe(s)"
+            if (peekWindowsForText(needle)) return@runBinderSafe "Found \"$needle\" after $i swipe(s)"
         }
-        return "Text not found after $limit swipe(s): \"$needle\""
+        "Text not found after $limit swipe(s): \"$needle\""
     }
 
     private fun findNodeMatchingText(query: String, exact: Boolean): AccessibilityNodeInfo? {
-        val ua = ensureUiAutomation()
-        val wins = runCatching { ua.windows }.getOrDefault(emptyList())
+        val wins = withUiAutomation { ua -> ua.windows.orEmpty() }
         for (win in wins) {
             if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
             val root = win.root ?: continue
@@ -1119,9 +1308,8 @@ class ShizukuControlService : IShizukuControlService.Stub {
     }
 
     private fun peekStructuralObservationInternal(): StructuralUiSettle.DigestObservation {
-        val ua = ensureUiAutomation()
         val (sw, sh) = screenSize()
-        val wins = runCatching { ua.windows }.getOrDefault(emptyList())
+        val wins = withUiAutomation { ua -> ua.windows.orEmpty() }
         val roots = HashMap<Int, AccessibilityNodeInfo>(wins.size.coerceAtLeast(4))
         val st = buildState(wins, sw, sh, roots)
         val sb = StringBuilder(256)
@@ -1161,15 +1349,14 @@ class ShizukuControlService : IShizukuControlService.Stub {
         )
     }
 
-    override fun peekStructuralDigest(): String {
-        if (isDeviceLocked()) return ""
-        return peekStructuralObservationInternal().digest
+    override fun peekStructuralDigest(): String = runBinderSafe("peekStructuralDigest") {
+        if (isDeviceLocked()) return@runBinderSafe ""
+        peekStructuralObservationInternal().digest
     }
 
-    override fun peekWindowGuardStateJson(): String {
-        val ua = ensureUiAutomation()
+    override fun peekWindowGuardStateJson(): String = runBinderSafe("peekWindowGuardStateJson") {
         val (sw, sh) = screenSize()
-        val wins = runCatching { ua.windows }.getOrDefault(emptyList())
+        val wins = withUiAutomation { ua -> ua.windows.orEmpty() }
         val relevant = mutableListOf<Triple<AccessibilityWindowInfo, String, ScreenTreePruner.WindowKind>>()
         val winRect = Rect()
         for (win in wins) {
@@ -1206,7 +1393,7 @@ class ShizukuControlService : IShizukuControlService.Stub {
         val hasHigherLayerPopup = activeApp != null && ordered.any { (w, _, k) ->
             w.id != activeApp.first.id && (w.layer > activeApp.first.layer || k == ScreenTreePruner.WindowKind.SYSTEM)
         }
-        return JSONObject().apply {
+        JSONObject().apply {
             put("activePackage", activeApp?.second?.ifBlank { lastForegroundPackage } ?: lastForegroundPackage)
             put("topWindowPackage", top?.second.orEmpty())
             put("highestNonImeLayer", top?.first?.layer ?: 0)
@@ -1216,14 +1403,14 @@ class ShizukuControlService : IShizukuControlService.Stub {
         }.toString()
     }
 
-    override fun waitForAppLaunchJson(targetPackage: String, timeoutMs: Long): String {
+    override fun waitForAppLaunchJson(targetPackage: String, timeoutMs: Long): String = runBinderSafe("waitForAppLaunchJson") {
         val res = StructuralUiSettle.waitForAppLaunch(
             targetPackage = targetPackage,
             isCancelled = { false },
             lastEventChangeMs = { 0L },
             observe = { peekStructuralObservationInternal() },
         )
-        return JSONObject().apply {
+        JSONObject().apply {
             put("targetReached", res.targetReached)
             put("ready", res.ready)
             put("settled", res.settled)
@@ -1237,6 +1424,8 @@ class ShizukuControlService : IShizukuControlService.Stub {
     companion object {
         private const val TAG = "ShizukuControlService"
         private const val IDLE_DISCONNECT_MS = 45_000L
+        private const val POST_DISCONNECT_SETTLE_MS = 160L
+        private const val MAX_SCREENCAP_BYTES = 24 * 1024 * 1024
 
         /**
          * Standalone UID 2000 verification entrypoint runnable directly via `app_process`:

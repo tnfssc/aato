@@ -75,41 +75,61 @@ class AndroidSurfaceDriver(
     override fun tapRef(ref: String, longPress: Boolean): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
-        return ShizukuControlClient.requireService(context).tapRef(ref, longPress, approved)
+        return ShizukuControlClient.callWithRecovery(context, "tapRef") { svc ->
+            svc.tapRef(ref, longPress, approved) ?: throw IllegalStateException("tapRef returned null")
+        }
     }
 
     override fun clickRef(ref: String): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
-        return ShizukuControlClient.requireService(context).clickRef(ref, approved)
+        return ShizukuControlClient.callWithRecovery(context, "clickRef") { svc ->
+            svc.clickRef(ref, approved) ?: throw IllegalStateException("clickRef returned null")
+        }
     }
 
     override fun tapPoint(x: Int, y: Int, longPress: Boolean): String =
-        ShizukuControlClient.requireService(context).tapPoint(x, y, longPress)
+        ShizukuControlClient.callWithRecovery(context, "tapPoint") { svc ->
+            svc.tapPoint(x, y, longPress) ?: throw IllegalStateException("tapPoint returned null")
+        }
 
     override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String =
-        ShizukuControlClient.requireService(context).typeInto(ref, text, clear, submit)
+        ShizukuControlClient.callWithRecovery(context, "typeInto") { svc ->
+            svc.typeInto(ref, text, clear, submit) ?: throw IllegalStateException("typeInto returned null")
+        }
 
     override fun swipe(direction: String, distanceRatio: Float, durationMs: Long): String =
-        ShizukuControlClient.requireService(context).swipe(direction, distanceRatio, durationMs, null)
+        ShizukuControlClient.callWithRecovery(context, "swipe") { svc ->
+            svc.swipe(direction, distanceRatio, durationMs, null) ?: throw IllegalStateException("swipe returned null")
+        }
 
     override fun swipeRef(ref: String, direction: String, durationMs: Long): String =
-        ShizukuControlClient.requireService(context).swipe(direction, 0.55f, durationMs, ref)
+        ShizukuControlClient.callWithRecovery(context, "swipeRef") { svc ->
+            svc.swipe(direction, 0.55f, durationMs, ref) ?: throw IllegalStateException("swipeRef returned null")
+        }
 
     override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String =
-        ShizukuControlClient.requireService(context).swipeCoords(x1, y1, x2, y2, durationMs)
+        ShizukuControlClient.callWithRecovery(context, "swipeCoords") { svc ->
+            svc.swipeCoords(x1, y1, x2, y2, durationMs) ?: throw IllegalStateException("swipeCoords returned null")
+        }
 
     override fun pressKey(key: String): String =
-        ShizukuControlClient.requireService(context).pressKey(key)
+        ShizukuControlClient.callWithRecovery(context, "pressKey") { svc ->
+            svc.pressKey(key) ?: throw IllegalStateException("pressKey returned null")
+        }
 
     override fun tapText(query: String, exact: Boolean, scroll: Boolean): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
-        return ShizukuControlClient.requireService(context).tapText(query, exact, scroll, approved)
+        return ShizukuControlClient.callWithRecovery(context, "tapText") { svc ->
+            svc.tapText(query, exact, scroll, approved) ?: throw IllegalStateException("tapText returned null")
+        }
     }
 
     override fun scrollToText(query: String, direction: String, maxSwipes: Int, ref: String?): String =
-        ShizukuControlClient.requireService(context).scrollToText(query, direction, maxSwipes, ref)
+        ShizukuControlClient.callWithRecovery(context, "scrollToText") { svc ->
+            svc.scrollToText(query, direction, maxSwipes, ref) ?: throw IllegalStateException("scrollToText returned null")
+        }
 
     override fun readClipboard(): String {
         val result = AtomicReference("")

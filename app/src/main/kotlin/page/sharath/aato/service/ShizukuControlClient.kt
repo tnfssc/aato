@@ -11,9 +11,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.RemoteException
 import android.util.Base64
 import android.util.Log
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,20 +148,70 @@ object ShizukuControlClient {
         }
     }
 
+    private fun isRecoverableRpcFailure(t: Throwable): Boolean {
+        if (t is DeadObjectException || t is RemoteException) return true
+        val msg = t.message.orEmpty().lowercase(Locale.ROOT)
+        return msg.contains("uiautomation") ||
+            msg.contains("already registered") ||
+            msg.contains("not connected") ||
+            msg.contains("error while connecting") ||
+            msg.contains("empty response") ||
+            msg.contains("returned null")
+    }
+
+    /**
+     * Executes an AIDL call against [ShizukuControlService] with one-shot self-healing:
+     * if Binder dies, returns an empty/null payload, or `UiAutomation` is wedged in
+     * `AccessibilityManagerService` (e.g. HarmonyOS / Android 12 disconnect race), unbinds &
+     * kills the wedged UserService process so `system_server` clears its `DeathRecipient`,
+     * rebinds a fresh UserService, and retries once.
+     */
+    fun <T> callWithRecovery(
+        ctx: Context,
+        opName: String,
+        block: (IShizukuControlService) -> T,
+    ): T {
+        val svc = requireService(ctx)
+        return try {
+            block(svc)
+        } catch (t: Throwable) {
+            if (!isRecoverableRpcFailure(t) || AatoControlManager.isDeviceLocked(ctx) || !isShizukuPermitted()) {
+                throw t
+            }
+            Log.w(TAG, "$opName failed (${t.javaClass.simpleName}: ${t.message}); restarting ShizukuControlService to recover")
+            unbindAndStop()
+            runCatching { Thread.sleep(250L) }
+            val fresh = requireService(ctx)
+            block(fresh)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // High-level typed wrappers mapping Binder JSON/ByteArray <-> SurfaceDriver
     // -------------------------------------------------------------------------
 
     fun getState(ctx: Context): SurfaceDriver.SurfaceState {
-        val svc = ensureService(ctx)
-            ?: return SurfaceDriver.SurfaceState("unknown", "", "", 0, 1080, 2400, false)
-        return runCatching { parseState(JSONObject(svc.stateJson)) }
-            .getOrElse { SurfaceDriver.SurfaceState("unknown", "", "", 0, 1080, 2400, false) }
+        return runCatching {
+            callWithRecovery(ctx, "getState") { svc ->
+                val raw = svc.stateJson
+                if (raw.isNullOrBlank()) {
+                    throw IllegalStateException("Shizuku getState returned empty response")
+                }
+                parseState(JSONObject(raw))
+            }
+        }.getOrElse {
+            SurfaceDriver.SurfaceState("unknown", "", "", 0, 1080, 2400, false)
+        }
     }
 
     fun snapshot(ctx: Context, includeAll: Boolean): SurfaceDriver.Snapshot {
-        val svc = requireService(ctx)
-        val raw = svc.captureSnapshotJson(includeAll, ctx.packageName)
+        val raw = callWithRecovery(ctx, "snapshot") { svc ->
+            val out = svc.captureSnapshotJson(includeAll, ctx.packageName)
+            if (out.isNullOrBlank()) {
+                throw IllegalStateException("Shizuku snapshot returned empty response")
+            }
+            out
+        }
         val json = JSONObject(raw)
         val state = parseState(json.getJSONObject("state"))
         val blocked = json.optBoolean("blockedByPolicy", false)
@@ -221,9 +274,16 @@ object ShizukuControlClient {
         maxWidth: Int,
         quality: Int,
     ): SurfaceDriver.ScreenshotData {
-        val svc = requireService(ctx)
         val snap = runCatching { snapshot(ctx, includeAll = false) }.getOrNull()
-        val rawBytes = svc.captureScreenshotJpeg(maxWidth, quality)
+        val rawBytes = runCatching {
+            callWithRecovery(ctx, "screenshot") { svc ->
+                val bytes = svc.captureScreenshotJpeg(maxWidth, quality)
+                if (bytes == null || bytes.isEmpty()) {
+                    throw IllegalStateException("Shizuku screenshot returned empty response")
+                }
+                bytes
+            }
+        }.getOrNull()
         if (rawBytes == null || rawBytes.isEmpty()) {
             return SurfaceDriver.ScreenshotData(
                 mimeType = "image/jpeg",
@@ -314,8 +374,15 @@ object ShizukuControlClient {
         maxWidth: Int,
         quality: Int,
     ): SurfaceDriver.ScreenshotData {
-        val svc = requireService(ctx)
-        val bytes = svc.captureZoomScreenshotJpeg(x1, y1, x2, y2, maxWidth, quality)
+        val bytes = runCatching {
+            callWithRecovery(ctx, "zoomScreenshot") { svc ->
+                val out = svc.captureZoomScreenshotJpeg(x1, y1, x2, y2, maxWidth, quality)
+                if (out == null || out.isEmpty()) {
+                    throw IllegalStateException("Shizuku zoom screenshot returned empty response")
+                }
+                out
+            }
+        }.getOrNull()
         if (bytes == null || bytes.isEmpty()) {
             return SurfaceDriver.ScreenshotData(
                 mimeType = "image/jpeg",
@@ -345,7 +412,9 @@ object ShizukuControlClient {
     fun peekWindowGuardState(ctx: Context): MidChainGuard.WindowGuardState? {
         val svc = ensureService(ctx, timeoutMs = 1_500L) ?: return null
         return runCatching {
-            val j = JSONObject(svc.peekWindowGuardStateJson())
+            val raw = svc.peekWindowGuardStateJson()
+            if (raw.isNullOrBlank()) return@runCatching null
+            val j = JSONObject(raw)
             MidChainGuard.WindowGuardState(
                 activePackage = j.optString("activePackage"),
                 topWindowPackage = j.optString("topWindowPackage"),
@@ -360,7 +429,9 @@ object ShizukuControlClient {
     fun waitForAppLaunch(ctx: Context, targetPackage: String): StructuralUiSettle.LaunchResult? {
         val svc = ensureService(ctx, timeoutMs = 2_000L) ?: return null
         return runCatching {
-            val j = JSONObject(svc.waitForAppLaunchJson(targetPackage, 5_000L))
+            val raw = svc.waitForAppLaunchJson(targetPackage, 5_000L)
+            if (raw.isNullOrBlank()) return@runCatching null
+            val j = JSONObject(raw)
             StructuralUiSettle.LaunchResult(
                 targetReached = j.optBoolean("targetReached", j.optBoolean("ready")),
                 ready = j.optBoolean("ready"),

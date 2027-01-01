@@ -11,6 +11,7 @@ import page.sharath.aato.core.MidChainGuard
 import page.sharath.aato.core.PhoneCli
 import page.sharath.aato.core.SandboxExecutor
 import page.sharath.aato.core.ShellCommandParser
+import page.sharath.aato.core.ShellIpcBridge
 import page.sharath.aato.core.SurfaceDriver
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -40,8 +41,48 @@ class AndroidShellSandbox(
     private val driver: SurfaceDriver,
 ) : SandboxExecutor {
     companion object {
-        private const val MAX_IPC_STDIN_BYTES = 262_144
+        private const val TAG = "AndroidShellSandbox"
+        private const val MAX_IPC_STDIN_BYTES = ShellIpcBridge.DEFAULT_MAX_STDIN_BYTES
         private const val IPC_SOCKET_TIMEOUT_MS = 25_000
+
+        private data class ToolProbe(
+            val ncCmd: String?,
+            val base64Cmd: String?,
+            val fractionalSleep: Boolean,
+        )
+
+        @Volatile
+        private var cachedProbe: ToolProbe? = null
+
+        private fun probeShellTools(): ToolProbe {
+            cachedProbe?.let { return it }
+            val toyboxApplets = runCatching {
+                val p = ProcessBuilder("/system/bin/toybox", "--list").start()
+                val out = BufferedReader(InputStreamReader(p.inputStream, StandardCharsets.UTF_8)).readText()
+                p.waitFor(2, TimeUnit.SECONDS)
+                out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            }.getOrDefault(emptySet())
+
+            val ncCmd = when {
+                "nc" in toyboxApplets -> "toybox nc"
+                File("/system/bin/nc").canExecute() -> "/system/bin/nc"
+                else -> null
+            }
+            val base64Cmd = when {
+                "base64" in toyboxApplets -> "toybox base64"
+                File("/system/bin/base64").canExecute() -> "/system/bin/base64"
+                else -> null
+            }
+            val fractionalSleep = runCatching {
+                val p = ProcessBuilder("/system/bin/sh", "-c", "sleep 0.01").start()
+                p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0
+            }.getOrDefault(false)
+
+            val probe = ToolProbe(ncCmd = ncCmd, base64Cmd = base64Cmd, fractionalSleep = fractionalSleep)
+            cachedProbe = probe
+            Log.i(TAG, "Shell IPC probe: nc=${probe.ncCmd ?: "none"}, base64=${probe.base64Cmd ?: "none"}, fractionalSleep=${probe.fractionalSleep}")
+            return probe
+        }
     }
 
     private val memoryDir = File(context.filesDir, "memory").apply { mkdirs() }
@@ -51,6 +92,8 @@ class AndroidShellSandbox(
     private val pendingShot = AtomicReference<SurfaceDriver.ScreenshotData?>(null)
     private val activeProcess = AtomicReference<Process?>(null)
     private val cancelled = AtomicBoolean(false)
+    private val toolProbe = probeShellTools()
+    private val useFileDropIpc = toolProbe.ncCmd == null || toolProbe.base64Cmd == null
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -58,8 +101,14 @@ class AndroidShellSandbox(
     @Volatile
     private var ipcPort: Int = -1
 
+    private var fileIpcBridge: ShellIpcBridge? = null
+
     init {
-        startIpcBridge()
+        if (useFileDropIpc) {
+            startFileIpcBridge()
+        } else {
+            startIpcBridge()
+        }
     }
 
     override fun exec(command: String): SandboxExecutor.ExecResult {
@@ -86,37 +135,43 @@ class AndroidShellSandbox(
             environment()["AATO_CHATS"] = chatsDir.absolutePath
             environment()["AATO_IPC_PORT"] = ipcPort.toString()
             environment()["AATO_IPC_TOKEN"] = ipcToken
+            fileIpcBridge?.let { environment()["AATO_IPC_DIR"] = it.ipcDir.absolutePath }
             environment()["PATH"] = "/system/bin:/system/xbin"
         }
 
-        val proc = pb.start()
-        activeProcess.set(proc)
-        val stdoutBuf = ByteArrayOutputStream()
-        val stderrBuf = ByteArrayOutputStream()
-        val tOut = Thread { runCatching { proc.inputStream.copyTo(stdoutBuf) } }.apply { start() }
-        val tErr = Thread { runCatching { proc.errorStream.copyTo(stderrBuf) } }.apply { start() }
+        val activeGuard = fileIpcBridge?.acquireActiveWindow()
+        try {
+            val proc = pb.start()
+            activeProcess.set(proc)
+            val stdoutBuf = ByteArrayOutputStream()
+            val stderrBuf = ByteArrayOutputStream()
+            val tOut = Thread { runCatching { proc.inputStream.copyTo(stdoutBuf) } }.apply { start() }
+            val tErr = Thread { runCatching { proc.errorStream.copyTo(stderrBuf) } }.apply { start() }
 
-        val finished = try {
-            proc.waitFor(45, TimeUnit.SECONDS)
+            val finished = try {
+                proc.waitFor(45, TimeUnit.SECONDS)
+            } finally {
+                activeProcess.compareAndSet(proc, null)
+            }
+            if (!finished) {
+                proc.destroyForcibly()
+            }
+            tOut.join(1000)
+            tErr.join(1000)
+
+            val code = if (finished) proc.exitValue() else 124
+            val outStr = stdoutBuf.toString(StandardCharsets.UTF_8.name())
+            val errStr = stderrBuf.toString(StandardCharsets.UTF_8.name()) +
+                if (!finished) "\nCommand timed out after 45s" else ""
+            return SandboxExecutor.ExecResult(
+                stdout = outStr,
+                stderr = errStr,
+                exitCode = code,
+                screenshot = pendingShot.getAndSet(null),
+            )
         } finally {
-            activeProcess.compareAndSet(proc, null)
+            runCatching { activeGuard?.close() }
         }
-        if (!finished) {
-            proc.destroyForcibly()
-        }
-        tOut.join(1000)
-        tErr.join(1000)
-
-        val code = if (finished) proc.exitValue() else 124
-        val outStr = stdoutBuf.toString(StandardCharsets.UTF_8.name())
-        val errStr = stderrBuf.toString(StandardCharsets.UTF_8.name()) +
-            if (!finished) "\nCommand timed out after 45s" else ""
-        return SandboxExecutor.ExecResult(
-            stdout = outStr,
-            stderr = errStr,
-            exitCode = code,
-            screenshot = pendingShot.getAndSet(null),
-        )
     }
 
     override fun cancelActive() {
@@ -129,7 +184,22 @@ class AndroidShellSandbox(
     fun close() {
         cancelActive()
         runCatching { serverSocket?.close() }
+        runCatching { fileIpcBridge?.close() }
         ipcPool.shutdownNow()
+    }
+
+    private fun startFileIpcBridge() {
+        val dir = File(context.cacheDir, "aato_ipc_${ipcToken.take(12)}")
+        fileIpcBridge = ShellIpcBridge(
+            ipcDir = dir,
+            ipcToken = ipcToken,
+            maxStdinBytes = MAX_IPC_STDIN_BYTES,
+        ) { req ->
+            val res = dispatchIpcTool(req.tool, req.args, req.stdin)
+            res.screenshot?.let { pendingShot.set(it) }
+            val outText = if (res.exitCode == 0) res.stdout else (res.stdout + res.stderr)
+            ShellIpcBridge.Response(exitCode = res.exitCode, output = outText)
+        }
     }
 
     private fun startIpcBridge() {
@@ -151,6 +221,18 @@ class AndroidShellSandbox(
         }
     }
 
+    private fun dispatchIpcTool(
+        tool: String,
+        args: List<String>,
+        stdin: String,
+    ): SandboxExecutor.ExecResult = when (tool) {
+        "phone" -> PhoneCli.dispatchPhone(driver, args)
+        "data" -> PhoneCli.dispatchData(driver, args)
+        "history" -> dispatchHistory(args)
+        "json" -> PhoneCli.dispatchJson(args, stdin)
+        else -> SandboxExecutor.ExecResult("", "Unknown tool: $tool\n", 1)
+    }
+
     private fun handleIpcClient(sock: Socket) {
         sock.soTimeout = IPC_SOCKET_TIMEOUT_MS
         sock.use { s ->
@@ -167,13 +249,7 @@ class AndroidShellSandbox(
                 obj.has("stdinB64") -> decodeBoundedStdin(obj.optString("stdinB64", ""))
                 else -> obj.optString("stdin", "")
             }
-            val res = when (tool) {
-                "phone" -> PhoneCli.dispatchPhone(driver, args)
-                "data" -> PhoneCli.dispatchData(driver, args)
-                "history" -> dispatchHistory(args)
-                "json" -> PhoneCli.dispatchJson(args, stdin)
-                else -> SandboxExecutor.ExecResult("", "Unknown tool: $tool\n", 1)
-            }
+            val res = dispatchIpcTool(tool, args, stdin)
             res.screenshot?.let { pendingShot.set(it) }
             val outText = if (res.exitCode == 0) res.stdout else (res.stdout + res.stderr)
             val framed = "EXIT:${res.exitCode}\n$outText"
@@ -191,59 +267,13 @@ class AndroidShellSandbox(
         }.getOrDefault("")
     }
 
-    private fun buildShellPreamble(): String {
-        val d = "$"
-        return """
-_aato_ipc() {
-  _tool="${d}1"
-  shift
-  _b64=""
-  if [ "${d}_tool" = "json" ]; then
-    _b64=${d}(head -c $MAX_IPC_STDIN_BYTES | toybox base64 | tr -d '\r\n')
-  fi
-  _args=""
-  _first=1
-  for _a in "${d}@"; do
-    _esc=${d}(printf '%s' "${d}_a" | tr '\n\t' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')
-    if [ "${d}_first" = "1" ]; then
-      _args="\"${d}_esc\""
-      _first=0
-    else
-      _args="${d}_args,\"${d}_esc\""
-    fi
-  done
-  _tmp=${d}(toybox mktemp "${d}TMPDIR/aato_ipc.XXXXXX" 2>/dev/null || echo "${d}TMPDIR/aato_ipc_${d}${d}.out")
-  if [ -n "${d}_b64" ]; then
-    printf '{"token":"%s","tool":"%s","args":[%s],"stdinB64":"%s"}\n' "${d}AATO_IPC_TOKEN" "${d}_tool" "${d}_args" "${d}_b64" | toybox nc -w 20 127.0.0.1 "${d}AATO_IPC_PORT" > "${d}_tmp"
-  else
-    printf '{"token":"%s","tool":"%s","args":[%s]}\n' "${d}AATO_IPC_TOKEN" "${d}_tool" "${d}_args" | toybox nc -w 20 127.0.0.1 "${d}AATO_IPC_PORT" > "${d}_tmp"
-  fi
-  _rc=1
-  if [ -s "${d}_tmp" ]; then
-    IFS= read -r _hdr < "${d}_tmp"
-    case "${d}_hdr" in
-      EXIT:*)
-        _rc="${d}{_hdr#EXIT:}"
-        tail -n +2 "${d}_tmp"
-        ;;
-      *)
-        _rc=0
-        cat "${d}_tmp"
-        ;;
-    esac
-  fi
-  rm -f "${d}_tmp"
-  case "${d}_rc" in
-    ''|*[!0-9]*) _rc=1 ;;
-  esac
-  return "${d}_rc"
-}
-phone() { _aato_ipc phone "${d}@"; }
-data() { _aato_ipc data "${d}@"; }
-history() { _aato_ipc history "${d}@"; }
-json() { _aato_ipc json "${d}@"; }
-""".trimIndent()
-    }
+    private fun buildShellPreamble(): String = ShellIpcBridge.buildShellPreamble(
+        useFileDrop = useFileDropIpc,
+        ncCmd = toolProbe.ncCmd ?: "toybox nc",
+        base64Cmd = toolProbe.base64Cmd ?: "toybox base64",
+        fractionalSleepSupported = toolProbe.fractionalSleep,
+        maxStdinBytes = MAX_IPC_STDIN_BYTES,
+    )
 
     private fun tryFastPathChain(cmd: String): SandboxExecutor.ExecResult? {
         val chain = ShellCommandParser.parseFastPathChain(cmd) ?: return null
