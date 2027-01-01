@@ -14,6 +14,7 @@ import page.sharath.aato.data.AatoPrefs
 import page.sharath.aato.data.ChatStore
 import page.sharath.aato.data.NotificationLedger
 import page.sharath.aato.service.AatoControlManager
+import page.sharath.aato.service.AatoShadeController
 import page.sharath.aato.service.LocalAsrModelManager
 import page.sharath.aato.service.LocalSherpaAsrEngine
 import page.sharath.aato.service.RoutineScheduler
@@ -113,9 +114,7 @@ class AatoApp : Application() {
         }
         runCatching { RoutineScheduler.sync(this) }
         runCatching { AatoControlManager.syncNotificationListenerBinding(this) }
-        Thread {
-            runCatching { AatoControlManager.syncOnDemandIdleState(this) }
-        }.start()
+        runCatching { AatoShadeController.sync(this) }
     }
 
     companion object {

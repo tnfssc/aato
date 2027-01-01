@@ -14,7 +14,6 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import android.provider.CalendarContract
 import android.provider.ContactsContract
-import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,7 +26,7 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Opt-in read-only local Android data connectors (`data notifications|calendar|contacts|sms|device`).
+ * Opt-in read-only local Android data connectors (`data notifications|calendar|contacts|device`).
  * Always respects user toggles, runtime permissions, and PolicyGuard redaction.
  */
 class AndroidDataConnectors(private val context: Context) {
@@ -39,11 +38,15 @@ class AndroidDataConnectors(private val context: Context) {
             "notifications", "notifs" -> queryNotifications(flags)
             "calendar", "cal" -> queryCalendar(flags)
             "contacts" -> queryContacts(flags)
-            "sms" -> querySms(flags)
+            "sms" -> SurfaceDriver.DataQueryResult(
+                stdout = "",
+                stderr = "Direct SMS permission is disabled for privacy. Use `phone open Messages` to read or check SMS.\n",
+                exitCode = 1,
+            )
             "device" -> SurfaceDriver.DataQueryResult(getDeviceInfo() + "\n")
             else -> SurfaceDriver.DataQueryResult(
                 stdout = "",
-                stderr = "Unknown data source: $source (use notifications|calendar|contacts|sms|device)\n",
+                stderr = "Unknown data source: $source (use notifications|calendar|contacts|device)\n",
                 exitCode = 1,
             )
         }
@@ -261,46 +264,6 @@ class AndroidDataConnectors(private val context: Context) {
             if (pair.first.isNotEmpty()) o.put("phone", pair.first.joinToString(", "))
             if (pair.second.isNotEmpty()) o.put("email", pair.second.joinToString(", "))
             arr.put(o)
-        }
-        return SurfaceDriver.DataQueryResult(arr.toString(2) + "\n")
-    }
-
-    private fun querySms(flags: Map<String, String>): SurfaceDriver.DataQueryResult {
-        if (!app.prefs.smsEnabled) {
-            return SurfaceDriver.DataQueryResult("", "SMS connector is disabled in Settings.\n", 1)
-        }
-        if (!hasPerm(Manifest.permission.READ_SMS)) {
-            return SurfaceDriver.DataQueryResult("", "READ_SMS permission not granted. Enable SMS in Aato Settings.\n", 1)
-        }
-        val limit = flags["limit"]?.toIntOrNull() ?: 40
-        val sinceMs = parseSinceMs(flags["since"])
-        val q = flags["query"] ?: flags["pos"]
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-        val arr = JSONArray()
-        val sel = if (sinceMs != null) "${Telephony.Sms.DATE} >= ?" else null
-        val selArgs = if (sinceMs != null) arrayOf(sinceMs.toString()) else null
-        context.contentResolver.query(
-            Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
-            sel,
-            selArgs,
-            "${Telephony.Sms.DATE} DESC",
-        )?.use { c ->
-            while (c.moveToNext() && arr.length() < limit) {
-                val sender = c.getString(0).orEmpty()
-                val body = app.policy.redactSensitiveText(c.getString(1).orEmpty())
-                val date = c.getLong(2)
-                if (!q.isNullOrBlank() &&
-                    !sender.contains(q, ignoreCase = true) &&
-                    !body.contains(q, ignoreCase = true)
-                ) continue
-                arr.put(
-                    JSONObject()
-                        .put("time", fmt.format(Date(date)))
-                        .put("from", sender)
-                        .put("body", body.take(400))
-                )
-            }
         }
         return SurfaceDriver.DataQueryResult(arr.toString(2) + "\n")
     }

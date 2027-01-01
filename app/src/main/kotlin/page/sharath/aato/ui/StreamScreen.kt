@@ -125,12 +125,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AgentSession
 import page.sharath.aato.data.StreamStore
-import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoVoiceController
+import page.sharath.aato.service.ShizukuControlClient
+import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
 import page.sharath.aato.ui.theme.TABULAR_NUMS
@@ -208,8 +212,7 @@ fun StreamScreen(
     val activeChatId by app.chats.activeChatId.collectAsState()
     val entries by app.chats.activeEntries.collectAsState()
     val live by app.liveState.collectAsState()
-    val pendingPrompt by app.pendingPrompt.collectAsState()
-    val a11yReady by AatoAccessibilityService.connected.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val activeChat = remember(chats, activeChatId) { chats.firstOrNull { it.id == activeChatId } }
     val runningThisChat = live.running && live.runningChatId == activeChatId
@@ -233,21 +236,26 @@ fun StreamScreen(
     val prefsVersion by app.prefs.version.collectAsState()
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey().isNotBlank() }
     val modelShort = remember(prefsVersion) { app.prefs.getModel().substringAfterLast('/') }
-    val onDemandReady = remember(prefsVersion) {
-        app.prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(ctx)
+    var shizukuReady by remember(prefsVersion) { mutableStateOf(ShizukuControlClient.isReady()) }
+    var shizukuStatus by remember(prefsVersion) { mutableStateOf(ShizukuGrantHelper.status(ctx)) }
+    val controlReady = shizukuReady
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                shizukuStatus = ShizukuGrantHelper.status(ctx)
+                shizukuReady = ShizukuControlClient.isReady()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    val shizukuReady = remember(prefsVersion) {
-        page.sharath.aato.service.ShizukuControlClient.isReady()
-    }
-    val bankingPaused = remember(prefsVersion) { app.prefs.bankingPausedByUser }
-    val pausedReasonApp = remember(prefsVersion) { app.prefs.bankingPausedReasonApp }
-    val controlReady = a11yReady || shizukuReady || onDemandReady
 
     var input by remember { mutableStateOf("") }
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // 1-tap Live Voice Chat launcher (minimizes Aato and opens the floating Skydive Voice Bar)
+    // 1-tap Voice Sheet launcher (zero overlay — opens translucent SummonActivity in voice mode)
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(voiceError) {
@@ -257,45 +265,20 @@ fun StreamScreen(
         }
     }
 
-    fun launchSkydiveLiveOverApps() {
-        val svc = AatoAccessibilityService.instance
-        if (svc == null) {
-            if (onDemandReady) {
-                AatoHaptics.confirm(view)
-                (ctx as? android.app.Activity)?.moveTaskToBack(true)
-                scope.launch(Dispatchers.IO) {
-                    val connected = AatoControlManager.ensureConnectedForRun(ctx)
-                    withContext(Dispatchers.Main) {
-                        if (connected != null) {
-                            connected.overlay.openSkydiveBar(
-                                startVoice = true,
-                                focusInlineType = false,
-                            )
-                        } else {
-                            voiceError = "Could not bind Screen Control"
-                        }
-                    }
-                }
-                return
-            }
-            AatoControlManager.openAccessibilitySettingsForAato(ctx)
-            return
-        }
+    fun launchVoiceSheet() {
         AatoHaptics.confirm(view)
-        (ctx as? android.app.Activity)?.moveTaskToBack(true)
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            AatoAccessibilityService.instance?.overlay?.openSkydiveBar(
-                startVoice = true,
-                focusInlineType = false,
-            )
-        }, 180L)
+        ctx.startActivity(
+            Intent(ctx, SummonActivity::class.java)
+                .putExtra(SummonActivity.EXTRA_START_VOICE, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        )
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            launchSkydiveLiveOverApps()
+            launchVoiceSheet()
         } else {
             voiceError = "Microphone permission needed"
         }
@@ -307,9 +290,25 @@ fun StreamScreen(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            launchSkydiveLiveOverApps()
+            launchVoiceSheet()
         } else {
             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun handleShizukuAction() {
+        shizukuStatus = ShizukuGrantHelper.status(ctx)
+        if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
+            ShizukuGrantHelper.connectShizuku(ctx) { ok, msg ->
+                shizukuReady = ShizukuControlClient.isReady()
+                if (ok) AatoHaptics.confirm(view) else voiceError = msg
+            }
+        } else if (shizukuStatus == ShizukuGrantHelper.Status.INSTALLED_NOT_RUNNING) {
+            ctx.packageManager.getLaunchIntentForPackage(ShizukuGrantHelper.SHIZUKU_PKG)
+                ?.let { ctx.startActivity(it) }
+                ?: onOpenSettings()
+        } else {
+            onOpenSettings()
         }
     }
 
@@ -440,9 +439,7 @@ fun StreamScreen(
         }
         needsYou -> "Waiting for you"
         !hasKey -> "Add an API key"
-        !controlReady && bankingPaused ->
-            if (pausedReasonApp.isNotBlank()) "Paused for $pausedReasonApp" else "Control paused"
-        !controlReady -> "Enable screen control"
+        !controlReady -> if (shizukuStatus == ShizukuGrantHelper.Status.READY) "Connect Shizuku" else "Start Shizuku"
         else -> modelShort
     }
 
@@ -604,9 +601,9 @@ fun StreamScreen(
                 }
             }
 
-            // Subtle 1-tap Resume pill when Screen Control was paused for banking
+            // Subtle 1-tap pill ONLY when Shizuku isn't ready yet and chat already has messages
             AnimatedVisibility(
-                visible = !controlReady && bankingPaused && pendingPrompt == null,
+                visible = !controlReady && blocks.isNotEmpty(),
                 enter = expandVertically() + fadeIn(tween(AatoMotion.FAST_MS)),
                 exit = shrinkVertically() + fadeOut(tween(AatoMotion.FAST_MS)),
             ) {
@@ -619,20 +616,18 @@ fun StreamScreen(
                             background = AatoColors.Surface,
                             border = AatoColors.SurfaceBorder,
                         )
-                        .aatoPress(pressedScale = 0.98f, haptic = true) {
-                            AatoControlManager.resumeControl(ctx)
-                        }
+                        .aatoPress(pressedScale = 0.98f, haptic = true) { handleShizukuAction() }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
-                        .testTag("aato_paused_resume_pill"),
+                        .testTag("aato_shizuku_pill"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    ShieldIcon(color = AatoColors.Emerald, size = 15.dp)
+                    ShieldIcon(color = AatoColors.Amber, size = 15.dp)
                     Text(
-                        text = if (pausedReasonApp.isNotBlank()) {
-                            "Control paused for $pausedReasonApp"
+                        text = if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
+                            "Shizuku is running · Tap to connect"
                         } else {
-                            "Screen Control paused for banking"
+                            "Start Shizuku to control apps"
                         },
                         style = AatoTypography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = AatoColors.Ink,
@@ -641,7 +636,7 @@ fun StreamScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "Resume",
+                        text = if (shizukuStatus == ShizukuGrantHelper.Status.READY) "Connect" else "Open",
                         style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = AatoColors.Primary,
                     )
@@ -651,17 +646,16 @@ fun StreamScreen(
             // Stream Body
             if (blocks.isEmpty() && !runningThisChat) {
                 EmptyCompanionState(
-                    a11yReady = controlReady,
+                    shizukuReady = controlReady,
+                    shizukuRunning = shizukuStatus == ShizukuGrantHelper.Status.READY,
                     hasKey = hasKey,
                     alertCount = alertCount,
                     skillCount = skillSlugs.size,
                     routineCount = routineCount,
                     onQuickPrompt = { prompt -> onSendPrompt(prompt, false, null) },
                     onOpenSettings = onOpenSettings,
-                    onOpenAlerts = { onOpenMemory("alerts") },
                     onOpenBrain = { onOpenMemory("brain") },
-                    onOpenRoutines = { onOpenMemory("routines") },
-                    onOpenA11y = { AatoControlManager.openAccessibilitySettingsForAato(ctx) },
+                    onShizukuAction = { handleShizukuAction() },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -842,82 +836,6 @@ fun StreamScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = dockBottomExtraDp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Queued Prompt Auto-Run card when user sent a request while Control was paused
-            val queued = pendingPrompt
-            AnimatedVisibility(
-                visible = queued != null && !controlReady,
-                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(AatoMotion.FAST_MS)),
-                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(AatoMotion.FAST_MS)),
-            ) {
-                if (queued != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .boneSurface(
-                                shape = RoundedCornerShape(18.dp),
-                                background = AatoColors.SurfaceRaised,
-                                border = AatoColors.EmeraldStroke,
-                            )
-                            .padding(horizontal = 13.dp, vertical = 11.dp)
-                            .testTag("aato_queued_prompt_card"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = if (pausedReasonApp.isNotBlank()) {
-                                    "Paused for $pausedReasonApp · Ready to run"
-                                } else {
-                                    "Screen Control paused · Ready to run"
-                                },
-                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = AatoColors.Ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Re-enable Control and Aato will run \"${queued.prompt.take(44)}\" automatically.",
-                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
-                                color = AatoColors.SubInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .boneSurface(
-                                    shape = CircleShape,
-                                    background = AatoColors.Primary,
-                                    border = Color.Transparent,
-                                )
-                                .aatoPress(pressedScale = 0.94f, haptic = true) {
-                                    AatoControlManager.resumeControl(ctx)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                .testTag("aato_btn_resume_and_run"),
-                        ) {
-                            Text(
-                                text = "Resume",
-                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = AatoColors.OnPrimary,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .aatoPress(pressedScale = 0.88f) { app.clearPendingPrompt() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CloseIcon(color = AatoColors.Muted, size = 13.dp)
-                        }
-                    }
-                }
-            }
-
             // Subtle voice status / error toast pill
             AnimatedVisibility(
                 visible = voiceError != null,
@@ -1198,17 +1116,16 @@ fun StreamScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyCompanionState(
-    a11yReady: Boolean,
+    shizukuReady: Boolean,
+    shizukuRunning: Boolean,
     hasKey: Boolean,
     alertCount: Int,
     skillCount: Int,
     routineCount: Int,
     onQuickPrompt: (String) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenAlerts: () -> Unit,
     onOpenBrain: () -> Unit,
-    onOpenRoutines: () -> Unit,
-    onOpenA11y: () -> Unit,
+    onShizukuAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1220,7 +1137,6 @@ private fun EmptyCompanionState(
     ) {
         Spacer(Modifier.height(24.dp))
 
-        // Centered Auto-Rickshaw Mark + Editorial Headline (zero dot-pill clutter)
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1228,8 +1144,8 @@ private fun EmptyCompanionState(
         ) {
             AatoOrb(
                 running = false,
-                needsYou = !hasKey || !a11yReady,
-                ready = hasKey && a11yReady,
+                needsYou = !hasKey || !shizukuReady,
+                ready = hasKey && shizukuReady,
                 size = 58.dp,
             )
             Text(
@@ -1238,16 +1154,16 @@ private fun EmptyCompanionState(
                 color = AatoColors.Ink,
                 textAlign = TextAlign.Center,
             )
-            if (!a11yReady && hasKey) {
+            if (!shizukuReady && hasKey) {
                 AatoTonalButton(
-                    onClick = onOpenA11y,
+                    onClick = onShizukuAction,
                     height = 38.dp,
                     shape = AatoShapes.Pill,
                     containerColor = AatoColors.AmberTint,
                     contentColor = AatoColors.Amber,
                 ) {
                     Text(
-                        text = "Enable screen control",
+                        text = if (shizukuRunning) "Connect Shizuku" else "Start Shizuku",
                         style = AatoTypography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1274,7 +1190,6 @@ private fun EmptyCompanionState(
 
         Spacer(Modifier.height(28.dp))
 
-        // Only show runnable starter action cards if API key is configured
         if (!hasKey) {
             Column(
                 modifier = Modifier
@@ -1305,7 +1220,6 @@ private fun EmptyCompanionState(
                 }
             }
         } else {
-            // Clean 2-column grid of 4 borderless G2 squircle starter cards
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1315,10 +1229,16 @@ private fun EmptyCompanionState(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     StarterActionCard(
-                        title = "Battery & storage",
-                        subtitle = "Check in Settings",
+                        title = if (shizukuReady) "Battery & storage" else "Guide my setup",
+                        subtitle = if (shizukuReady) "Check in Settings" else "Walk me through Shizuku",
                         icon = { BoltIcon(color = AatoColors.Emerald, size = 16.dp) },
-                        onClick = { onQuickPrompt("Open Settings and check my battery level and storage usage.") },
+                        onClick = {
+                            if (shizukuReady) {
+                                onQuickPrompt("Open Settings and check my battery level and storage usage.")
+                            } else {
+                                onQuickPrompt("Walk me step by step through starting Shizuku on Android and setting up Aato's notification shade dock and permissions.")
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     StarterActionCard(

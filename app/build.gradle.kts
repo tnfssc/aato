@@ -85,6 +85,13 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += setOf(
+                "**/libsherpa-onnx-c-api.so",
+                "**/libsherpa-onnx-cxx-api.so",
+            )
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

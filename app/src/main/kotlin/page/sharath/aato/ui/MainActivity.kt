@@ -89,10 +89,11 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
-import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoMcpService
+import page.sharath.aato.service.AatoShadeController
+import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTheme
@@ -174,22 +175,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isForeground = true
         val appCtx = applicationContext
-        val prefs = AatoApp.instance.prefs
-        val shouldRestore = !prefs.bankingPausedByUser && !prefs.onDemandControlEnabled && !prefs.shizukuControlEnabled
         Thread {
-            if (!AatoControlManager.syncOnDemandIdleState(appCtx) && shouldRestore) {
-                AatoControlManager.ensureAccessibilityComponentEnabled(appCtx, waitForAms = false)
-                AatoControlManager.ensureNotificationComponentEnabled(appCtx, waitForPm = false)
-            }
             AatoControlManager.syncNotificationListenerBinding(appCtx)
+            AatoShadeController.sync(appCtx)
         }.start()
-        AatoAccessibilityService.instance?.overlay?.setInOwnApp(true)
         AatoAgentService.cancelChatNotification(this, AatoApp.instance.chats.activeChatId.value)
     }
 
     override fun onPause() {
         isForeground = false
-        AatoAccessibilityService.instance?.overlay?.setInOwnApp(false)
         super.onPause()
     }
 
@@ -205,14 +199,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val app = AatoApp.instance
             val prefsVersion by app.prefs.version.collectAsState()
-            val a11yReady by AatoAccessibilityService.connected.collectAsState()
+            val shizukuReady = remember(prefsVersion) { ShizukuControlClient.isReady() }
 
             val themeMode = remember(prefsVersion) { app.prefs.themeMode }
             val accentPreset = remember(prefsVersion) { app.prefs.accentPreset }
             val hasKey = remember(prefsVersion) { app.prefs.getApiKey().isNotBlank() }
-            val onboardingCompleted = remember(prefsVersion, a11yReady) { app.prefs.onboardingCompleted }
+            val onboardingCompleted = remember(prefsVersion, shizukuReady) { app.prefs.onboardingCompleted }
             var replayOnboarding by remember { mutableStateOf(false) }
-            val showOnboarding = replayOnboarding || (!onboardingCompleted && (!hasKey || !a11yReady))
+            val showOnboarding = replayOnboarding || (!onboardingCompleted && (!hasKey || !shizukuReady))
 
             BackHandler(enabled = replayOnboarding) {
                 replayOnboarding = false
@@ -310,9 +304,9 @@ class MainActivity : ComponentActivity() {
                                 closeAllDrawers()
                                 sheetStack = listOf("settings", "mcp")
                             }
-                            "banking" -> {
+                            "advanced" -> {
                                 closeAllDrawers()
-                                sheetStack = listOf("settings", "banking")
+                                sheetStack = listOf("settings", "advanced")
                             }
                             else -> {
                                 closeAllDrawers()
@@ -932,13 +926,27 @@ class MainActivity : ComponentActivity() {
                                                 onDismiss = { sheetStack = emptyList() },
                                             )
 
-                                            "banking" -> BankingSafetySheet(
+                                            "advanced" -> AdvancedSettingsSheet(
                                                 canGoBack = sheetStack.size > 1,
                                                 onBack = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack.dropLast(1)
                                                 },
                                                 onDismiss = { sheetStack = emptyList() },
+                                                onOpenMemory = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = emptyList()
+                                                    openRightDrawer("brain")
+                                                },
+                                                onOpenMcp = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = sheetStack + "mcp"
+                                                },
+                                                onReplayOnboarding = {
+                                                    AatoHaptics.tick(view)
+                                                    sheetStack = emptyList()
+                                                    replayOnboarding = true
+                                                },
                                             )
 
                                             "voice" -> VoiceAsrSheet(
@@ -952,31 +960,17 @@ class MainActivity : ComponentActivity() {
 
                                             else -> SettingsSheet(
                                                 onDismiss = { sheetStack = emptyList() },
-                                                onOpenMemory = {
-                                                    AatoHaptics.tick(view)
-                                                    sheetStack = emptyList()
-                                                    openRightDrawer("brain")
-                                                },
                                                 onOpenModelPicker = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack + "models"
-                                                },
-                                                onOpenMcp = {
-                                                    AatoHaptics.tick(view)
-                                                    sheetStack = sheetStack + "mcp"
-                                                },
-                                                onOpenBanking = {
-                                                    AatoHaptics.tick(view)
-                                                    sheetStack = sheetStack + "banking"
                                                 },
                                                 onOpenVoiceAsr = {
                                                     AatoHaptics.tick(view)
                                                     sheetStack = sheetStack + "voice"
                                                 },
-                                                onReplayOnboarding = {
+                                                onOpenAdvanced = {
                                                     AatoHaptics.tick(view)
-                                                    sheetStack = emptyList()
-                                                    replayOnboarding = true
+                                                    sheetStack = sheetStack + "advanced"
                                                 },
                                             )
                                         }

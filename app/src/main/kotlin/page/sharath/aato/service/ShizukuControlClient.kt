@@ -80,13 +80,8 @@ object ShizukuControlClient {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    fun isEnabledInPrefs(): Boolean = AatoApp.instance.prefs.shizukuControlEnabled
-
-    /** True when Zero-Accessibility Shizuku Control Mode is enabled AND Shizuku is running & authorized. */
-    fun isReady(): Boolean = isEnabledInPrefs() && isShizukuPermitted()
-
-    /** True when the driver should route screen control through Shizuku instead of AccessibilityService. */
-    fun shouldUseShizukuDriver(): Boolean = isEnabledInPrefs() && isShizukuPermitted()
+    /** True when Shizuku is running and authorized for Aato. */
+    fun isReady(): Boolean = isShizukuPermitted()
 
     fun ensureService(ctx: Context, timeoutMs: Long = 4_500L): IShizukuControlService? {
         if (AatoControlManager.isDeviceLocked(ctx)) return null
@@ -384,7 +379,7 @@ object ShizukuControlClient {
         }
         return ensureService(ctx)
             ?: throw IllegalStateException(
-                "Zero-Accessibility Shizuku Control is enabled, but Shizuku is not running. Start Shizuku and retry (or switch back in Settings → Banking compatibility).",
+                "Shizuku is not running or authorized. Open Shizuku, tap Start, and retry.",
             )
     }
 

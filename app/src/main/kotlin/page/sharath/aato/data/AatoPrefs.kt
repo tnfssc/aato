@@ -13,8 +13,8 @@ import page.sharath.aato.core.McpServer
 import page.sharath.aato.core.McpTunnelClient
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.core.UpdateChecker
-import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.LocalAsrModelManager
+import page.sharath.aato.service.ShizukuControlClient
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -126,27 +126,12 @@ class AatoPrefs(context: Context) {
             bump()
         }
 
-    var smsEnabled: Boolean
-        get() = prefs.getBoolean("src_sms", false)
+    var shadeDockEnabled: Boolean
+        get() = prefs.getBoolean("shade_dock_enabled", true)
         set(v) {
-            prefs.edit().putBoolean("src_sms", v).apply()
+            prefs.edit().putBoolean("shade_dock_enabled", v).apply()
             bump()
         }
-
-    var floatingBubbleEnabled: Boolean
-        get() = prefs.getBoolean("floating_bubble_enabled", true)
-        set(v) {
-            prefs.edit().putBoolean("floating_bubble_enabled", v).apply()
-            bump()
-        }
-
-    var orbOnRight: Boolean
-        get() = prefs.getBoolean("orb_on_right", true)
-        set(v) = prefs.edit().putBoolean("orb_on_right", v).apply()
-
-    var orbYFraction: Float
-        get() = prefs.getFloat("orb_y_fraction", 0.36f).coerceIn(0.08f, 0.88f)
-        set(v) = prefs.edit().putFloat("orb_y_fraction", v.coerceIn(0.08f, 0.88f)).apply()
 
     var themeMode: String
         get() = prefs.getString("theme_mode", "dark") ?: "dark"
@@ -178,110 +163,9 @@ class AatoPrefs(context: Context) {
 
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean("onboarding_completed", false) ||
-            (getApiKey().isNotBlank() && (AatoAccessibilityService.connected.value || onDemandControlEnabled || shizukuControlEnabled || bankingPausedByUser))
+            (getApiKey().isNotBlank() && ShizukuControlClient.isReady())
         set(v) {
             prefs.edit().putBoolean("onboarding_completed", v).apply()
-            bump()
-        }
-
-    // Banking & App Compatibility settings
-    /**
-     * Tier 2 Zero-Accessibility Mode: controls the device via a Shizuku UserService (`UiAutomation`
-     * running as UID 2000 `shell`), keeping `AatoAccessibilityService` permanently disabled and
-     * hidden in `PackageManager` so strict apps like Google Pay India (v356+) never observe an
-     * enabled Accessibility Service or trip their reboot latch.
-     */
-    var shizukuControlEnabled: Boolean
-        get() = prefs.getBoolean("banking_shizuku_control", false)
-        set(v) {
-            prefs.edit().putBoolean("banking_shizuku_control", v).apply()
-            bump()
-        }
-
-    var onDemandControlEnabled: Boolean
-        get() = prefs.getBoolean("banking_on_demand_control", false)
-        set(v) {
-            prefs.edit()
-                .putBoolean("banking_on_demand_control", v)
-                .putBoolean("banking_on_demand_explicit", true)
-                .apply()
-            bump()
-        }
-
-    val onDemandExplicitlyConfigured: Boolean
-        get() = prefs.getBoolean("banking_on_demand_explicit", false)
-
-    var hideOverlayInBankingApps: Boolean
-        get() = prefs.getBoolean("banking_hide_overlay", true)
-        set(v) {
-            prefs.edit().putBoolean("banking_hide_overlay", v).apply()
-            bump()
-        }
-
-    var autoPauseForBankingApps: Boolean
-        get() = prefs.getBoolean("banking_auto_pause", false)
-        set(v) {
-            prefs.edit().putBoolean("banking_auto_pause", v).apply()
-            bump()
-        }
-
-    /**
-     * When enabled, Banking Safe pause & On-Demand idle also disable Aato's Accessibility and
-     * Notification Listener components in PackageManager (`COMPONENT_ENABLED_STATE_DISABLED`),
-     * hiding them from strict sideload / manifest-component scanners (OCBC, DBS, ENBD X, Zimperium).
-     */
-    var deepBankingShieldEnabled: Boolean
-        get() = prefs.getBoolean("banking_deep_shield", true)
-        set(v) {
-            prefs.edit().putBoolean("banking_deep_shield", v).apply()
-            bump()
-        }
-
-    var pauseNotificationsInBankingSafe: Boolean
-        get() = prefs.getBoolean("banking_pause_notifs", false)
-        set(v) {
-            prefs.edit().putBoolean("banking_pause_notifs", v).apply()
-            bump()
-        }
-
-    var bankingPausedReasonApp: String
-        get() = prefs.getString("banking_paused_reason_app", "")?.trim().orEmpty()
-        set(v) {
-            prefs.edit().putString("banking_paused_reason_app", v.trim()).apply()
-            bump()
-        }
-
-    var wasNotifListenerEnabledBeforePause: Boolean
-        get() = prefs.getBoolean("banking_notif_was_enabled", false)
-        set(v) {
-            prefs.edit().putBoolean("banking_notif_was_enabled", v).apply()
-        }
-
-    var bankingPausedByUser: Boolean
-        get() = prefs.getBoolean("banking_paused_by_user", false)
-        set(v) {
-            prefs.edit().putBoolean("banking_paused_by_user", v).apply()
-            bump()
-        }
-
-    var bankingExtraPackages: Set<String>
-        get() = prefs.getStringSet("banking_extra_packages", emptySet())?.toSet() ?: emptySet()
-        set(v) {
-            prefs.edit().putStringSet("banking_extra_packages", v.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()).apply()
-            bump()
-        }
-
-    var bankingExcludedPackages: Set<String>
-        get() = prefs.getStringSet("banking_excluded_packages", emptySet())?.toSet() ?: emptySet()
-        set(v) {
-            prefs.edit().putStringSet("banking_excluded_packages", v.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()).apply()
-            bump()
-        }
-
-    var touchRipplesEnabled: Boolean
-        get() = prefs.getBoolean("touch_ripples_enabled", true)
-        set(v) {
-            prefs.edit().putBoolean("touch_ripples_enabled", v).apply()
             bump()
         }
 

@@ -5,25 +5,21 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import page.sharath.aato.AatoApp
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.Executors
 
 /**
- * Optional 1-tap Shizuku integration for:
- * 1. **Zero-Accessibility Screen Control (recommended for Google Pay India v356+)**: requests
- *    Shizuku permission so [ShizukuControlClient] can run a privileged `UiAutomation` UserService
- *    without ever enabling `AatoAccessibilityService`.
- * 2. **On-Demand Mode (`WRITE_SECURE_SETTINGS`)**: grants `WRITE_SECURE_SETTINGS` once on-device
- *    without a PC (persists across reboots, so the user can stop Shizuku & Wireless Debugging afterward).
+ * Shizuku authorization and connection helper.
+ *
+ * Aato uses Shizuku's UID 2000 `UiAutomation` UserService exclusively for screen control —
+ * zero Accessibility Service, zero overlay windows, zero banking/UPI reboot latches.
  */
 object ShizukuGrantHelper {
     private const val TAG = "ShizukuGrantHelper"
-    private const val REQ_CODE_GRANT = 4198
     private const val REQ_CODE_CONTROL = 4199
-    private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
+    const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExec = Executors.newSingleThreadExecutor()
@@ -51,11 +47,11 @@ object ShizukuGrantHelper {
     }.getOrDefault(false)
 
     /**
-     * Requests Shizuku permission (if needed), binds [ShizukuControlClient] to verify the
-     * Zero-Accessibility `UiAutomation` UserService works live, disables & hides
-     * `AatoAccessibilityService` in `PackageManager`, and enables `shizukuControlEnabled`.
+     * Requests Shizuku permission (if needed), binds [ShizukuControlClient] to verify live
+     * `UiAutomation` connectivity, opportunistically grants `WRITE_SECURE_SETTINGS` (for 1-tap
+     * Hide Developer Options), and activates the Notification Shade Dock.
      */
-    fun enableZeroAccessibilityMode(
+    fun connectShizuku(
         ctx: Context,
         onComplete: (success: Boolean, message: String) -> Unit,
     ) {
@@ -64,61 +60,39 @@ object ShizukuGrantHelper {
             ioExec.execute {
                 val result = runCatching {
                     val svc = ShizukuControlClient.ensureService(appCtx, timeoutMs = 5_000L)
-                        ?: return@runCatching false to "Could not bind Shizuku UserService — make sure Shizuku is running."
+                        ?: return@runCatching false to "Could not bind Shizuku service — make sure Shizuku is running."
                     val pong = runCatching { svc.ping() }.getOrNull().orEmpty()
                     if (!pong.startsWith("pong")) {
-                        return@runCatching false to "Shizuku UserService ping failed."
+                        return@runCatching false to "Shizuku service ping failed."
                     }
-                    // Also grant WRITE_SECURE_SETTINGS opportunistically so we can cleanly clear
-                    // any leftover entry in enabled_accessibility_services before disabling the component.
-                    if (!AatoControlManager.hasSecureSettingsPermission(appCtx)) {
-                        runCatching {
-                            runShizukuCommand(
-                                arrayOf(
-                                    "pm",
-                                    "grant",
-                                    appCtx.packageName,
-                                    "android.permission.WRITE_SECURE_SETTINGS",
-                                ),
-                            )
-                        }
-                    }
-                    val hadA11yEnabled = AatoAccessibilityService.connected.value ||
-                        AatoControlManager.isServiceEnabledInSettings(appCtx)
-                    AatoApp.instance.prefs.shizukuControlEnabled = true
-                    AatoApp.instance.prefs.bankingPausedByUser = false
-                    AatoApp.instance.prefs.bankingPausedReasonApp = ""
-                    AatoControlManager.disableService(appCtx, disableComponent = true)
-                    AatoControlManager.cancelPausedNotification(appCtx)
+                    grantWriteSecureSettingsSync(appCtx)
                     runCatching { svc.disconnectAutomation() }
-
-                    val gpayNote = if (hadA11yEnabled && AatoControlManager.isGPayIndiaInstalled(appCtx)) {
-                        " Reboot once to clear GPay's prior latch — after that, GPay UPI will stay unblocked."
-                    } else {
-                        " Accessibility is permanently off & hidden."
-                    }
-                    true to "Zero-Accessibility Mode active ($pong).$gpayNote"
+                    AatoControlManager.requestTileRefresh(appCtx)
+                    AatoShadeController.sync(appCtx)
+                    true to "Connected via Shizuku ($pong)."
                 }.getOrElse { err ->
-                    Log.w(TAG, "Failed to enable Zero-Accessibility Shizuku Mode", err)
-                    false to (err.message ?: "Shizuku control setup failed")
+                    Log.w(TAG, "Failed to connect Shizuku control", err)
+                    false to (err.message ?: "Shizuku connection failed")
                 }
                 mainHandler.post { onComplete(result.first, result.second) }
             }
         }
     }
 
-    fun requestAndGrantWriteSecureSettings(
-        ctx: Context,
-        onComplete: (success: Boolean, message: String) -> Unit,
-    ) {
-        val appCtx = ctx.applicationContext
-        if (AatoControlManager.hasSecureSettingsPermission(appCtx)) {
-            onComplete(true, "Already granted")
-            return
-        }
-        withShizukuPermission(appCtx, REQ_CODE_GRANT, onComplete) {
-            executePmGrantAsync(appCtx, onComplete)
-        }
+    fun grantWriteSecureSettingsSync(ctx: Context): Boolean {
+        if (AatoControlManager.hasSecureSettingsPermission(ctx)) return true
+        if (!hasShizukuPermission()) return false
+        return runCatching {
+            val (exitCode, _) = runShizukuCommand(
+                arrayOf(
+                    "pm",
+                    "grant",
+                    ctx.packageName,
+                    "android.permission.WRITE_SECURE_SETTINGS",
+                ),
+            )
+            AatoControlManager.hasSecureSettingsPermission(ctx) || exitCode == 0
+        }.getOrDefault(false)
     }
 
     private fun withShizukuPermission(
@@ -129,7 +103,7 @@ object ShizukuGrantHelper {
     ) {
         val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!alive) {
-            onComplete(false, "Shizuku isn't running — open Shizuku and start it first.")
+            onComplete(false, "Shizuku isn't running — open Shizuku and tap Start first.")
             return
         }
         val hasPerm = runCatching {
@@ -176,39 +150,5 @@ object ShizukuGrantHelper {
         }.getOrDefault("")
         val exitCode = proc.waitFor()
         return exitCode to errText
-    }
-
-    private fun executePmGrantAsync(
-        ctx: Context,
-        onComplete: (success: Boolean, message: String) -> Unit,
-    ) {
-        ioExec.execute {
-            val result = runCatching {
-                val (exitCode, errText) = runShizukuCommand(
-                    arrayOf(
-                        "pm",
-                        "grant",
-                        ctx.packageName,
-                        "android.permission.WRITE_SECURE_SETTINGS",
-                    ),
-                )
-                val grantedNow = AatoControlManager.hasSecureSettingsPermission(ctx)
-                if (grantedNow || exitCode == 0) {
-                    val prefs = AatoApp.instance.prefs
-                    prefs.onDemandControlEnabled = true
-                    AatoControlManager.disableService(ctx, disableComponent = prefs.deepBankingShieldEnabled)
-                    true to "Granted! On-Demand Mode enabled — you can turn Shizuku & Wireless Debugging off."
-                } else {
-                    false to (errText.ifBlank { "pm grant exited with code $exitCode" })
-                }
-            }.getOrElse { err ->
-                Log.w(TAG, "Shizuku pm grant failed", err)
-                false to (err.message ?: "Shizuku grant failed")
-            }
-
-            mainHandler.post {
-                onComplete(result.first, result.second)
-            }
-        }
     }
 }

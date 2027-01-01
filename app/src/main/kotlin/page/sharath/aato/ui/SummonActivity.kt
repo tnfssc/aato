@@ -21,7 +21,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -71,7 +70,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -89,10 +87,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
-import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoVoiceController
+import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTheme
 import page.sharath.aato.ui.theme.AatoTypography
@@ -100,12 +98,19 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 /**
- * Bone-crafted translucent bottom sheet summoned over any app via:
+ * Translucent zero-overlay command sheet summoned over any app via:
+ * - Notification Shade Dock (`Voice` button)
  * - Power-button hold (Digital Assistant role)
  * - Quick Settings tile
- * - Android Share Sheet (shared text or receipt screenshot)
+ * - Android Share Sheet (shared text or image)
+ *
+ * Uses zero Accessibility Service and zero `SYSTEM_ALERT_WINDOW` overlays.
  */
 class SummonActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_START_VOICE = "start_voice"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (AatoControlManager.isDeviceLocked(this)) {
@@ -123,6 +128,7 @@ class SummonActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
 
+        val autoStartVoice = intent?.getBooleanExtra(EXTRA_START_VOICE, false) == true
         val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         } else {
@@ -138,13 +144,13 @@ class SummonActivity : ComponentActivity() {
         } else {
             null
         }
-        val currentApp = AatoAccessibilityService.instance?.getCurrentState()?.appLabel.orEmpty()
 
         setContent {
             val app = AatoApp.instance
             val prefsVersion by app.prefs.version.collectAsState()
             val themeMode = remember(prefsVersion) { app.prefs.themeMode }
             val accentPreset = remember(prefsVersion) { app.prefs.accentPreset }
+            val shizukuReady = remember(prefsVersion) { ShizukuControlClient.isReady() }
 
             AatoTheme(themeMode = themeMode, accentPreset = accentPreset) {
                 val isDark = AatoColors.IsDark
@@ -170,11 +176,14 @@ class SummonActivity : ComponentActivity() {
                 var imagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
                 var encodingImage by remember { mutableStateOf(sharedImageUri != null) }
 
+                var listening by remember { mutableStateOf(false) }
+                var voiceStatus by remember { mutableStateOf("") }
+                var voiceRms by remember { mutableFloatStateOf(0f) }
                 var voiceError by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(voiceError) {
                     if (voiceError != null) {
-                        delay(2400L)
+                        delay(2600L)
                         voiceError = null
                     }
                 }
@@ -184,7 +193,7 @@ class SummonActivity : ComponentActivity() {
                     dismissing = true
                     visible = false
                     scope.launch {
-                        delay(210L)
+                        delay(190L)
                         afterExit()
                         finish()
                         if (Build.VERSION.SDK_INT >= 34) {
@@ -196,54 +205,97 @@ class SummonActivity : ComponentActivity() {
                     }
                 }
 
-                fun launchVoiceChatOverlay() {
-                    val svc = AatoAccessibilityService.instance
-                    if (svc == null) {
-                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
-                        dismissAnimated()
-                        return
-                    }
+                fun dispatchText(raw: String) {
+                    val text = raw.trim()
+                    if (text.isEmpty() || dismissing) return
                     AatoHaptics.confirm(view)
-                    dismissAnimated {
-                        svc.overlay.openSkydiveBar(startVoice = true, focusInlineType = false)
-                    }
+                    AatoAgentService.sendPrompt(
+                        context = this@SummonActivity,
+                        prompt = text,
+                        imageBase64 = encodedImageB64,
+                        resumingFromBackground = true,
+                    )
+                    dismissAnimated()
+                }
+
+                val voiceController = remember {
+                    AatoVoiceController(
+                        context = ctx,
+                        onPartial = { partial ->
+                            if (partial.isNotBlank()) prompt = partial
+                        },
+                        onFinal = { finalText ->
+                            val clean = finalText.trim()
+                            if (clean.isNotEmpty()) {
+                                prompt = clean
+                                if (app.prefs.asrAutoSendInComposer || autoStartVoice) {
+                                    dispatchText(clean)
+                                }
+                            }
+                        },
+                        onRms = { rms -> voiceRms = rms },
+                        onStateChanged = { active ->
+                            listening = active
+                            if (!active) voiceStatus = ""
+                        },
+                        onError = { err -> voiceError = err },
+                        onStatus = { st -> voiceStatus = st },
+                        mode = AatoVoiceController.Mode.SINGLE_UTTERANCE,
+                    )
+                }
+
+                DisposableEffect(voiceController) {
+                    onDispose { voiceController.destroy() }
                 }
 
                 val micPermLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
                 ) { granted ->
                     if (granted) {
-                        launchVoiceChatOverlay()
+                        AatoHaptics.confirm(view)
+                        voiceController.start()
                     } else {
                         voiceError = "Microphone permission needed"
                     }
                 }
 
-                fun startVoiceChat() {
+                fun toggleVoice() {
+                    if (listening) {
+                        AatoHaptics.tick(view)
+                        voiceController.stop(flushUtterance = true)
+                        return
+                    }
                     val granted = ContextCompat.checkSelfPermission(
                         ctx,
                         Manifest.permission.RECORD_AUDIO,
                     ) == PackageManager.PERMISSION_GRANTED
                     if (granted) {
-                        launchVoiceChatOverlay()
+                        AatoHaptics.confirm(view)
+                        voiceController.start()
                     } else {
                         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
 
-                BackHandler { dismissAnimated() }
+                BackHandler {
+                    voiceController.stop(flushUtterance = false)
+                    dismissAnimated()
+                }
 
                 LaunchedEffect(Unit) {
                     visible = true
                 }
 
-                LaunchedEffect(sharedImageUri) {
+                LaunchedEffect(sharedImageUri, autoStartVoice) {
                     if (sharedImageUri != null) {
                         encodingImage = true
                         val decoded = withContext(Dispatchers.IO) { decodeSharedImage(sharedImageUri) }
                         encodedImageB64 = decoded?.first
                         imagePreview = decoded?.second
                         encodingImage = false
+                    } else if (autoStartVoice) {
+                        delay(110L)
+                        toggleVoice()
                     } else {
                         delay(120L)
                         runCatching { focusRequester.requestFocus() }
@@ -254,17 +306,11 @@ class SummonActivity : ComponentActivity() {
 
                 fun submit() {
                     if (!canSubmit || dismissing) return
+                    voiceController.stop(flushUtterance = false)
                     val text = prompt.trim().ifEmpty {
                         if (encodedImageB64 != null) "Analyze this shared image and handle it appropriately." else return
                     }
-                    AatoHaptics.confirm(view)
-                    AatoAgentService.sendPrompt(
-                        context = this@SummonActivity,
-                        prompt = text,
-                        imageBase64 = encodedImageB64,
-                        resumingFromBackground = true,
-                    )
-                    dismissAnimated()
+                    dispatchText(text)
                 }
 
                 // Bone velocity-aware vertical drag physics
@@ -313,6 +359,7 @@ class SummonActivity : ComponentActivity() {
                             val vy = velocityTracker.calculateVelocity().y
                             armedDismiss = false
                             if (dragOffsetY.value >= dismissThresholdPx || vy > flickVelocityThresholdPx) {
+                                voiceController.stop(flushUtterance = false)
                                 dismissAnimated()
                             } else {
                                 scope.launch { dragOffsetY.animateTo(0f, AatoMotion.BoneSpringFloat) }
@@ -345,7 +392,10 @@ class SummonActivity : ComponentActivity() {
                                 .clickable(
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() },
-                                ) { dismissAnimated() },
+                                ) {
+                                    voiceController.stop(flushUtterance = false)
+                                    dismissAnimated()
+                                },
                         )
                     }
 
@@ -377,7 +427,6 @@ class SummonActivity : ComponentActivity() {
                                 .padding(horizontal = 20.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            // Drag handle + header
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -418,23 +467,23 @@ class SummonActivity : ComponentActivity() {
                                         )
                                     } else {
                                         AatoOrb(
-                                            running = false,
-                                            needsYou = false,
-                                            ready = true,
+                                            running = listening,
+                                            needsYou = !shizukuReady,
+                                            ready = shizukuReady,
                                             size = 26.dp,
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when {
+                                                listening -> voiceStatus.ifBlank { "Listening…" }
                                                 encodingImage -> "Preparing shared image…"
-                                                sharedImageUri != null -> "Receipt / image attached"
-                                                currentApp.isNotBlank() -> "$currentApp in view"
+                                                sharedImageUri != null -> "Image attached"
                                                 else -> "Aato"
                                             },
                                             style = AatoTypography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = AatoColors.Ink,
+                                            color = if (listening) AatoColors.Emerald else AatoColors.Ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -451,14 +500,14 @@ class SummonActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Prompt box with 0.75dp Bone border & 1-tap Voice Chat button
+                            // Prompt box with live Voice button
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .boneSurface(
                                         shape = RoundedCornerShape(18.dp),
                                         background = AatoColors.Surface,
-                                        border = AatoColors.SurfaceBorder,
+                                        border = if (listening) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
                                     )
                                     .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -467,7 +516,7 @@ class SummonActivity : ComponentActivity() {
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                     if (prompt.isEmpty()) {
                                         Text(
-                                            text = "What should I handle?",
+                                            text = if (listening) "Speak naturally…" else "What should I handle?",
                                             style = AatoTypography.bodyMedium,
                                             color = AatoColors.SubInk,
                                         )
@@ -490,20 +539,27 @@ class SummonActivity : ComponentActivity() {
                                         .size(36.dp)
                                         .boneSurface(
                                             shape = CircleShape,
-                                            background = AatoColors.EmeraldTint,
+                                            background = if (listening) AatoColors.Emerald else AatoColors.EmeraldTint,
                                             border = AatoColors.EmeraldStroke,
                                         )
-                                        .aatoPress(pressedScale = 0.90f) { startVoiceChat() },
+                                        .aatoPress(pressedScale = 0.90f) { toggleVoice() },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    WaveformIcon(
-                                        color = AatoColors.Emerald,
-                                        size = 16.dp,
-                                    )
+                                    if (listening) {
+                                        val pulse = (14f + (voiceRms.coerceIn(0f, 1f) * 6f)).dp
+                                        WaveformIcon(
+                                            color = AatoColors.OnPrimary,
+                                            size = pulse,
+                                        )
+                                    } else {
+                                        WaveformIcon(
+                                            color = AatoColors.Emerald,
+                                            size = 16.dp,
+                                        )
+                                    }
                                 }
                             }
 
-                            // Action Buttons ("Open Aato" & "Run") with Bone aatoPress physics
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(
                                     modifier = Modifier
@@ -515,6 +571,7 @@ class SummonActivity : ComponentActivity() {
                                             border = AatoColors.SurfaceBorder,
                                         )
                                         .aatoPress(pressedScale = 0.95f, haptic = true) {
+                                            voiceController.stop(flushUtterance = false)
                                             dismissAnimated {
                                                 startActivity(Intent(this@SummonActivity, MainActivity::class.java))
                                             }
