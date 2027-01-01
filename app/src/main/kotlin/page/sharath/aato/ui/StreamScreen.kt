@@ -111,7 +111,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -252,11 +254,11 @@ fun StreamScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(TextFieldValue("")) }
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // 1-tap Continuous Skydive Live Voice launcher (runs full-duplex mic FGS & minimizes Aato!)
+    // 1-tap Continuous Live Voice launcher (keeps you in Aato with inline voice bar; continues in background if you switch apps)
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(voiceError) {
@@ -273,15 +275,15 @@ fun StreamScreen(
             return
         }
         AatoHaptics.confirm(view)
-        if (AatoLiveVoiceService.startLive(ctx)) {
-            (ctx as? android.app.Activity)?.moveTaskToBack(true)
-        }
+        AatoLiveVoiceService.startLive(ctx)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micOk) {
             startSkydiveLiveVoice()
         } else {
             voiceError = "Microphone permission needed"
@@ -289,14 +291,26 @@ fun StreamScreen(
     }
 
     fun onLaunchSkydiveTap() {
-        val granted = ContextCompat.checkSelfPermission(
+        val micGranted = ContextCompat.checkSelfPermission(
             ctx,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            startSkydiveLiveVoice()
-        } else {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        val btGranted = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        ) == PackageManager.PERMISSION_GRANTED
+        when {
+            !micGranted -> {
+                app.prefs.askedBluetoothAudioPerm = true
+                micPermLauncher.launch(
+                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT),
+                )
+            }
+            !btGranted && !app.prefs.askedBluetoothAudioPerm -> {
+                app.prefs.askedBluetoothAudioPerm = true
+                micPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+            }
+            else -> startSkydiveLiveVoice()
         }
     }
 
@@ -349,11 +363,11 @@ fun StreamScreen(
         }
     }
 
-    val slashMatches = remember(input, skillSlugs) {
-        if (!input.startsWith("/")) {
+    val slashMatches = remember(input.text, skillSlugs) {
+        if (!input.text.startsWith("/")) {
             emptyList()
         } else {
-            val needle = input.removePrefix("/").trim().lowercase(Locale.ROOT)
+            val needle = input.text.removePrefix("/").trim().lowercase(Locale.ROOT)
             val builtins = listOf(
                 SlashCommandItem(
                     command = "/battery",
@@ -448,11 +462,11 @@ fun StreamScreen(
     }
 
     fun dispatchComposerInput() {
-        val txt = input.trim().ifEmpty { if (attachedImage != null) "Analyze this image." else "" }
+        val txt = input.text.trim().ifEmpty { if (attachedImage != null) "Analyze this image." else "" }
         if (txt.isEmpty()) return
         AatoHaptics.confirm(view)
         val img = attachedImage?.base64
-        input = ""
+        input = TextFieldValue("")
         attachedImage = null
         onSendPrompt(txt, false, img)
     }
@@ -990,7 +1004,10 @@ fun StreamScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aatoPress(pressedScale = 0.98f, haptic = true) {
-                                    input = item.prompt
+                                    input = TextFieldValue(
+                                        text = item.prompt,
+                                        selection = TextRange(item.prompt.length),
+                                    )
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1114,7 +1131,7 @@ fun StreamScreen(
                     }
 
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (input.isEmpty()) {
+                        if (input.text.isEmpty()) {
                             Text(
                                 text = when {
                                     runningThisChat -> "Steer Aato mid-run…"
@@ -1137,13 +1154,18 @@ fun StreamScreen(
                             keyboardActions = KeyboardActions(onSend = { dispatchComposerInput() }),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .aatoComposerEnterKeys(
+                                    getValue = { input },
+                                    setValue = { input = it },
+                                    onSend = { dispatchComposerInput() },
+                                )
                                 .testTag("aato_composer_input"),
                         )
                     }
                 }
 
                 // Morphing 54dp Action Circle (Voice Chat -> Send -> Stop)
-                val hasInput = input.isNotBlank() || attachedImage != null
+                val hasInput = input.text.isNotBlank() || attachedImage != null
                 val actionMode = when {
                     runningThisChat && !hasInput -> ComposerActionMode.STOP
                     hasInput -> ComposerActionMode.SEND

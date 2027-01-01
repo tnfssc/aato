@@ -65,8 +65,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AsrClient
+import page.sharath.aato.core.AudioInputSelector
 import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoVoiceController
+import page.sharath.aato.service.AudioInputRouter
 import page.sharath.aato.service.LocalAsrModelManager
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
@@ -146,6 +148,7 @@ fun VoiceAsrSheet(
     val selectedLocalId = remember(prefsVersion) { app.prefs.asrLocalModelId }
     val silenceMs = remember(prefsVersion) { app.prefs.asrSilenceMs }
     val language = remember(prefsVersion) { app.prefs.asrLanguage }
+    val micDevicePref = remember(prefsVersion) { app.prefs.asrMicDevice }
     val powerSkydiveVoice = remember(prefsVersion) { app.prefs.powerButtonSkydiveVoice }
     val hasSharedOpenAiKey = remember(prefsVersion) { app.prefs.getApiKey(ProviderClient.PROVIDER_OPENAI).isNotBlank() }
     val hasDedicatedKey = remember(engine, prefsVersion) { app.prefs.hasDedicatedAsrKey(engine) }
@@ -166,10 +169,28 @@ fun VoiceAsrSheet(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var btAudioGranted by remember {
+        mutableStateOf(AudioInputRouter.hasBluetoothConnectPermission(ctx))
+    }
+    var availableMics by remember(ctx, btAudioGranted) {
+        mutableStateOf(AudioInputRouter.listAvailableMicrophones(ctx))
+    }
+
+    DisposableEffect(ctx) {
+        val obs = AudioInputRouter.registerDeviceObserver(ctx) {
+            availableMics = AudioInputRouter.listAvailableMicrophones(ctx)
+        }
+        onDispose { runCatching { obs.close() } }
+    }
+
     val micPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        micGranted = granted
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        btAudioGranted = results[Manifest.permission.BLUETOOTH_CONNECT] == true ||
+            AudioInputRouter.hasBluetoothConnectPermission(ctx)
+        availableMics = AudioInputRouter.listAvailableMicrophones(ctx)
     }
 
     // Live in-sheet mic test bench
@@ -858,6 +879,88 @@ fun VoiceAsrSheet(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Microphone input routing (Auto prefers Bluetooth LE Audio / SCO > USB > Wired > Built-in)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val autoResolved = remember(availableMics) {
+                        AudioInputSelector.select(availableMics, AudioInputSelector.PREF_AUTO)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Microphone input",
+                            style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
+                            color = AatoColors.SubInk,
+                        )
+                        if (!btAudioGranted) {
+                            Box(
+                                modifier = Modifier
+                                    .boneSurface(
+                                        shape = CircleShape,
+                                        background = AatoColors.Canvas,
+                                        border = AatoColors.SurfaceBorder,
+                                    )
+                                    .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                        app.prefs.askedBluetoothAudioPerm = true
+                                        micPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "Allow Bluetooth mics",
+                                    style = AatoTypography.labelMedium.copy(fontSize = 11.sp),
+                                    color = AatoColors.Ink,
+                                )
+                            }
+                        }
+                    }
+                    val micOptions = remember(availableMics, autoResolved) {
+                        val opts = mutableListOf(
+                            AudioInputSelector.PREF_AUTO to "Auto (${autoResolved.displayLabel})",
+                        )
+                        for (dev in availableMics) {
+                            if (dev.kind != AudioInputSelector.DeviceKind.BUILTIN_MIC) {
+                                opts.add(dev.stableKey to dev.displayLabel)
+                            }
+                        }
+                        opts.add(AudioInputSelector.PREF_BUILTIN to "Built-in mic")
+                        opts
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((key, label) in micOptions) {
+                            val active = micDevicePref.equals(key, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .boneSurface(
+                                        shape = CircleShape,
+                                        background = if (active) AatoColors.Primary else AatoColors.Canvas,
+                                        border = if (active) Color.Transparent else AatoColors.SurfaceBorder,
+                                    )
+                                    .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                        app.prefs.asrMicDevice = key
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = AatoTypography.labelMedium.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (active) AatoColors.OnPrimary else AatoColors.SubInk,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Pause detection speed
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -1019,7 +1122,10 @@ fun VoiceAsrSheet(
                             )
                             .aatoPress(pressedScale = 0.90f, haptic = true) {
                                 if (!micGranted) {
-                                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    app.prefs.askedBluetoothAudioPerm = true
+                                    micPermLauncher.launch(
+                                        arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT),
+                                    )
                                 } else if (testListening) {
                                     testVoiceController.stop()
                                 } else {

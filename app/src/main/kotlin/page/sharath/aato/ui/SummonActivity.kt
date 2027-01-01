@@ -77,7 +77,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -186,7 +188,11 @@ class SummonActivity : ComponentActivity() {
 
                 var visible by remember { mutableStateOf(false) }
                 var dismissing by remember { mutableStateOf(false) }
-                var prompt by remember { mutableStateOf(sharedText) }
+                var prompt by remember {
+                    mutableStateOf(
+                        TextFieldValue(text = sharedText, selection = TextRange(sharedText.length)),
+                    )
+                }
                 var encodedImageB64 by remember { mutableStateOf<String?>(null) }
                 var imagePreview by remember { mutableStateOf<ImageBitmap?>(null) }
                 var encodingImage by remember { mutableStateOf(sharedImageUri != null) }
@@ -236,9 +242,11 @@ class SummonActivity : ComponentActivity() {
                 }
 
                 val micPermLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission(),
-                ) { granted ->
-                    if (granted) {
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) { results ->
+                    val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (micOk) {
                         startSkydiveLiveAndDismiss()
                     } else {
                         voiceError = "Microphone permission needed"
@@ -246,14 +254,26 @@ class SummonActivity : ComponentActivity() {
                 }
 
                 fun launchSkydiveLive() {
-                    val granted = ContextCompat.checkSelfPermission(
+                    val micGranted = ContextCompat.checkSelfPermission(
                         ctx,
                         Manifest.permission.RECORD_AUDIO,
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (granted) {
-                        startSkydiveLiveAndDismiss()
-                    } else {
-                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    val btGranted = ContextCompat.checkSelfPermission(
+                        ctx,
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    when {
+                        !micGranted -> {
+                            app.prefs.askedBluetoothAudioPerm = true
+                            micPermLauncher.launch(
+                                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT),
+                            )
+                        }
+                        !btGranted && !app.prefs.askedBluetoothAudioPerm -> {
+                            app.prefs.askedBluetoothAudioPerm = true
+                            micPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+                        }
+                        else -> startSkydiveLiveAndDismiss()
                     }
                 }
 
@@ -279,11 +299,11 @@ class SummonActivity : ComponentActivity() {
                     }
                 }
 
-                val canSubmit = !encodingImage && (prompt.isNotBlank() || encodedImageB64 != null)
+                val canSubmit = !encodingImage && (prompt.text.isNotBlank() || encodedImageB64 != null)
 
                 fun submit() {
                     if (!canSubmit || dismissing) return
-                    val text = prompt.trim().ifEmpty {
+                    val text = prompt.text.trim().ifEmpty {
                         if (encodedImageB64 != null) "Analyze this shared image and handle it appropriately." else return
                     }
                     dispatchText(text)
@@ -487,7 +507,7 @@ class SummonActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (prompt.isEmpty()) {
+                                    if (prompt.text.isEmpty()) {
                                         Text(
                                             text = "What should I handle?",
                                             style = AatoTypography.bodyMedium,
@@ -504,6 +524,11 @@ class SummonActivity : ComponentActivity() {
                                         keyboardActions = KeyboardActions(onSend = { submit() }),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .aatoComposerEnterKeys(
+                                                getValue = { prompt },
+                                                setValue = { prompt = it },
+                                                onSend = { submit() },
+                                            )
                                             .focusRequester(focusRequester),
                                     )
                                 }

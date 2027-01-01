@@ -76,11 +76,17 @@ class AatoVoiceController(
     @Volatile
     private var listening = false
 
-    // AudioRecord + hardware DSP effects
+    // AudioRecord + hardware DSP effects + dynamic audio routing (Bluetooth SCO/BLE, USB, Wired, Built-in)
     @Volatile
     private var recordThread: Thread? = null
     @Volatile
     private var activeRecorder: AudioRecord? = null
+    @Volatile
+    private var activeRoute: AudioInputRouter.ActiveRoute? = null
+    @Volatile
+    private var deviceObserver: AutoCloseable? = null
+    @Volatile
+    private var pendingRerouteRunnable: Runnable? = null
     @Volatile
     private var activeVad: NeuralSileroVad? = null
     @Volatile
@@ -249,10 +255,24 @@ class AatoVoiceController(
         recordingActive.set(false)
         runOnMain { onRms(0f) }
 
+        pendingRerouteRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRerouteRunnable = null
+        val obs = deviceObserver
+        deviceObserver = null
+        if (obs != null) {
+            runCatching { obs.close() }
+        }
+
         val rec = activeRecorder
         activeRecorder = null
         if (rec != null) {
             runCatching { rec.stop() }
+        }
+
+        val route = activeRoute
+        activeRoute = null
+        if (route != null) {
+            AudioInputRouter.releaseRoute(appContext, route)
         }
 
         val pendingStream = activeStream
@@ -591,6 +611,25 @@ class AatoVoiceController(
         }
     }
 
+    private fun scheduleRouteCheckForHotPlug(gen: Int) {
+        pendingRerouteRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingRerouteRunnable = null
+            if (destroyed || !recordingActive.get() || sessionGen.get() != gen) return@Runnable
+            val currentRoute = activeRoute ?: return@Runnable
+            val pref = AatoApp.instance.prefs.asrMicDevice
+            val desired = AudioInputRouter.peekSelection(appContext, pref)
+            val desiredKey = desired.device?.stableKey ?: return@Runnable
+            if (!desiredKey.equals(currentRoute.selectedKey, ignoreCase = true)) {
+                Log.i("AatoVoice", "Audio device changed (${currentRoute.selectedKey} -> $desiredKey); switching mic route")
+                emitStatus("Switching mic → ${desired.displayLabel}…")
+                start()
+            }
+        }
+        pendingRerouteRunnable = r
+        mainHandler.postDelayed(r, 420L)
+    }
+
     @SuppressLint("MissingPermission")
     private fun startAudioCaptureLoop(
         gen: Int,
@@ -609,53 +648,106 @@ class AatoVoiceController(
             return false
         }
         val bufferBytes = maxOf(minBuf * 2, sampleRate * 2 / 4) // >= 250ms ring buffer
-        fun openRecorder(source: Int): AudioRecord? = runCatching {
-            AudioRecord(
-                source,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferBytes,
-            )
-        }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-
-        val recorder = openRecorder(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            ?: openRecorder(MediaRecorder.AudioSource.MIC)
-
-        if (recorder == null) {
-            setListeningState(false)
-            emitError("Failed to open microphone")
-            return false
-        }
-        activeRecorder = recorder
-
-        // Attach hardware echo cancellation & noise suppression when supported by device DSP
-        val aec = runCatching {
-            if (AcousticEchoCanceler.isAvailable()) {
-                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-            } else {
-                null
-            }
-        }.getOrNull()
-        val ns = runCatching {
-            if (NoiseSuppressor.isAvailable()) {
-                NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
-            } else {
-                null
-            }
-        }.getOrNull()
+        val micPref = AatoApp.instance.prefs.asrMicDevice
 
         recordingActive.set(true)
         val t = Thread(
             {
-                val frameBuf = ShortArray(frameSize)
+                var route: AudioInputRouter.ActiveRoute? = null
+                var recorder: AudioRecord? = null
+                var aec: AcousticEchoCanceler? = null
+                var ns: NoiseSuppressor? = null
                 try {
-                    recorder.startRecording()
+                    val peek = AudioInputRouter.peekSelection(appContext, micPref)
+                    if (peek.useCommunicationRoute) {
+                        emitStatus("Connecting ${peek.displayLabel}…")
+                    }
+
+                    route = AudioInputRouter.acquireRoute(appContext, micPref)
+                    if (!recordingActive.get() || destroyed || sessionGen.get() != gen) {
+                        return@Thread
+                    }
+                    activeRoute = route
+
+                    fun openRecorder(source: Int): AudioRecord? = runCatching {
+                        AudioRecord.Builder()
+                            .setAudioSource(source)
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setSampleRate(sampleRate)
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                    .build(),
+                            )
+                            .setBufferSizeInBytes(bufferBytes)
+                            .build()
+                    }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+
+                    val sourcesToTry = listOf(route.audioSource) + route.fallbackSources
+                    for (src in sourcesToTry) {
+                        val candidate = openRecorder(src)
+                        if (candidate != null) {
+                            recorder = candidate
+                            break
+                        }
+                    }
+
+                    val rec = recorder
+                    if (rec == null) {
+                        emitError("Failed to open microphone")
+                        return@Thread
+                    }
+
+                    // Pin preferred input device (BT SCO/BLE, USB headset/mic, wired headset, or forced built-in)
+                    route.preferredInputDevice?.let { prefDev ->
+                        val pinned = runCatching { rec.setPreferredDevice(prefDev) }.getOrDefault(false)
+                        Log.i("AatoVoice", "AudioRecord.setPreferredDevice(${route.displayLabel}, id=${prefDev.id})=$pinned")
+                    }
+
+                    activeRecorder = rec
+
+                    // Attach hardware echo cancellation & noise suppression when supported by device DSP
+                    aec = runCatching {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    ns = runCatching {
+                        if (NoiseSuppressor.isAvailable()) {
+                            NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+
+                    rec.startRecording()
+
+                    val routedName = runCatching { rec.routedDevice?.productName?.toString() }.getOrNull()
+                    val routedType = runCatching { rec.routedDevice?.type }.getOrNull()
+                    Log.i(
+                        "AatoVoice",
+                        "Recording active: target=${route.displayLabel} (comm=${route.communicationRouteActive}), routed=$routedName (type=$routedType)",
+                    )
+                    if (route.isExternalDevice) {
+                        emitStatus("Mic · ${route.displayLabel}")
+                    }
+
+                    // Watch for headset / Bluetooth / USB plug & unplug during active capture
+                    if (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                        val obs = AudioInputRouter.registerDeviceObserver(appContext, mainHandler) {
+                            scheduleRouteCheckForHotPlug(gen)
+                        }
+                        deviceObserver = obs
+                    }
+
+                    val frameBuf = ShortArray(frameSize)
                     while (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
                         var offset = 0
                         var failed = false
                         while (offset < frameSize && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
-                            val read = recorder.read(frameBuf, offset, frameSize - offset, AudioRecord.READ_BLOCKING)
+                            val read = rec.read(frameBuf, offset, frameSize - offset, AudioRecord.READ_BLOCKING)
                             if (read > 0) {
                                 offset += read
                             } else if (read < 0) {
@@ -675,11 +767,18 @@ class AatoVoiceController(
                         emitError(t.message ?: "Audio capture error")
                     }
                 } finally {
+                    val obs = deviceObserver
+                    if (obs != null && sessionGen.get() == gen) {
+                        deviceObserver = null
+                        runCatching { obs.close() }
+                    }
                     if (activeRecorder === recorder) activeRecorder = null
-                    runCatching { recorder.stop() }
+                    runCatching { recorder?.stop() }
                     runCatching { aec?.release() }
                     runCatching { ns?.release() }
-                    runCatching { recorder.release() }
+                    runCatching { recorder?.release() }
+                    if (activeRoute === route) activeRoute = null
+                    AudioInputRouter.releaseRoute(appContext, route)
                     if (sessionGen.get() == gen) {
                         recordingActive.set(false)
                         runOnMain { onRms(0f) }

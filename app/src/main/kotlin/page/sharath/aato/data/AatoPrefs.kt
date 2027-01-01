@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import page.sharath.aato.core.AsrClient
+import page.sharath.aato.core.AudioInputSelector
 import page.sharath.aato.core.McpServer
 import page.sharath.aato.core.McpTunnelClient
 import page.sharath.aato.core.ProviderClient
@@ -396,6 +397,22 @@ class AatoPrefs(context: Context) {
         set(v) {
             prefs.edit().putBoolean("power_button_skydive_voice", v).apply()
             bump()
+        }
+
+    var asrMicDevice: String
+        get() = prefs.getString("asr_mic_device", AudioInputSelector.PREF_AUTO)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: AudioInputSelector.PREF_AUTO
+        set(v) {
+            prefs.edit().putString("asr_mic_device", v.trim().ifBlank { AudioInputSelector.PREF_AUTO }).apply()
+            bump()
+        }
+
+    var askedBluetoothAudioPerm: Boolean
+        get() = prefs.getBoolean("asked_bt_audio_perm", false)
+        set(v) {
+            prefs.edit().putBoolean("asked_bt_audio_perm", v).apply()
         }
 
     fun toAsrConfig(engineOverride: String? = null): AsrClient.AsrConfig {

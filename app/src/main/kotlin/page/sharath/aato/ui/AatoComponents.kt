@@ -43,6 +43,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -576,4 +587,39 @@ fun AatoShimmerText(
         ),
         modifier = modifier.onSizeChanged { widthPx = it.width },
     )
+}
+
+/**
+ * Hardware-keyboard chat composer key handler (tablets, foldables, Bluetooth/magnetic keyboards):
+ * - **Return / Enter** (or Ctrl/Cmd + Return): sends the message immediately without inserting `\n`.
+ * - **Shift + Return** (or Alt + Return): inserts `\n` at the current cursor/selection position.
+ * Consumes both `KeyDown` and `KeyUp` so Compose `BasicTextField` never appends a stray newline.
+ */
+fun Modifier.aatoComposerEnterKeys(
+    getValue: () -> TextFieldValue,
+    setValue: (TextFieldValue) -> Unit,
+    onSend: () -> Unit,
+): Modifier = this.onPreviewKeyEvent { event ->
+    val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter
+    if (!isEnter) return@onPreviewKeyEvent false
+
+    val insertNewline = (event.isShiftPressed || event.isAltPressed) &&
+        !event.isCtrlPressed && !event.isMetaPressed
+
+    if (event.type == KeyEventType.KeyDown) {
+        if (insertNewline) {
+            val cur = getValue()
+            val start = cur.selection.min.coerceIn(0, cur.text.length)
+            val end = cur.selection.max.coerceIn(start, cur.text.length)
+            val updated = buildString(cur.text.length + 1) {
+                append(cur.text, 0, start)
+                append('\n')
+                append(cur.text, end, cur.text.length)
+            }
+            setValue(TextFieldValue(text = updated, selection = TextRange(start + 1)))
+        } else {
+            onSend()
+        }
+    }
+    true
 }
