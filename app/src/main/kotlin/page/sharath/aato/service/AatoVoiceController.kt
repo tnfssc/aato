@@ -8,12 +8,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
@@ -640,6 +644,8 @@ class AatoVoiceController(
         gen: Int,
         frameSize: Int = 320,
         forceSkipBluetooth: Boolean = false,
+        preferVoiceRecForBt: Boolean = AudioInputRouter.isHuaweiOrHarmonyOs(),
+        btAlternateTried: Boolean = false,
         onFrame: (samples: ShortArray, readCount: Int, rmsNormalized: Float) -> Unit,
     ): Boolean {
         val sampleRate = SpeechAudioUtil.DEFAULT_SAMPLE_RATE
@@ -653,16 +659,20 @@ class AatoVoiceController(
             emitError("Microphone unavailable")
             return false
         }
-        val bufferBytes = maxOf(minBuf * 2, sampleRate * 2 / 4) // >= 250ms ring buffer
+        val bufferBytes = maxOf(minBuf * 4, sampleRate * 2) // >= 1s ring buffer (32 KB @ 16kHz PCM16)
         val micPref = AatoApp.instance.prefs.asrMicDevice
 
         recordingActive.set(true)
         val t = Thread(
             {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
                 var route: AudioInputRouter.ActiveRoute? = null
                 var recorder: AudioRecord? = null
+                var routingListener: AudioRouting.OnRoutingChangedListener? = null
+                var primerTrack: AudioTrack? = null
                 var aec: AcousticEchoCanceler? = null
                 var ns: NoiseSuppressor? = null
+                var retryAlternateBtSource = false
                 var fallbackToBuiltIn = false
                 try {
                     val peek = AudioInputRouter.peekSelection(appContext, micPref)
@@ -674,6 +684,7 @@ class AatoVoiceController(
                         ctx = appContext,
                         preference = micPref,
                         forceSkipBluetooth = forceSkipBluetooth,
+                        preferVoiceRecForBt = preferVoiceRecForBt,
                     )
                     if (!recordingActive.get() || destroyed || sessionGen.get() != gen) {
                         return@Thread
@@ -710,16 +721,30 @@ class AatoVoiceController(
                         return@Thread
                     }
 
-                    // Pin preferred input device (BT SCO/BLE, USB headset/mic, wired headset, or forced built-in)
+                    // Pin preferred input device (BT SCO/BLE by family, USB headset/mic, wired headset, or forced built-in)
                     route.preferredInputDevice?.let { prefDev ->
                         val pinned = runCatching { rec.setPreferredDevice(prefDev) }.getOrDefault(false)
                         Log.i("AatoVoice", "AudioRecord.setPreferredDevice(${route.displayLabel}, id=${prefDev.id})=$pinned")
                     }
 
+                    // Live trustworthy routedDevice verification (reports actual HAL mic in UI)
+                    val activeRouteSnapshot = route
+                    val rListener = AudioRouting.OnRoutingChangedListener { router ->
+                        if (destroyed || sessionGen.get() != gen) return@OnRoutingChangedListener
+                        val actual = runCatching { router.routedDevice }.getOrNull() ?: return@OnRoutingChangedListener
+                        val actualIsBt = AudioInputRouter.isBluetoothDeviceType(actual.type)
+                        val actualIsExt = actual.type != android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC
+                        val actualLabel = AudioInputRouter.formatRoutedDeviceLabel(actual, activeRouteSnapshot.displayLabel)
+                        Log.i("AatoVoice", "onRoutingChanged -> type=${actual.type} label=$actualLabel")
+                        emitMicChanged(actualLabel, actualIsBt, actualIsExt)
+                    }
+                    routingListener = rListener
+                    runCatching { rec.addOnRoutingChangedListener(rListener, mainHandler) }
+
                     activeRecorder = rec
 
                     // Attach hardware echo cancellation & noise suppression on local/wired mics.
-                    // Skip redundant software DSP on Bluetooth routes where headset DSP + VOICE_COMMUNICATION handles it.
+                    // Skip redundant software DSP on Bluetooth routes where headset DSP handles it.
                     if (!route.isBluetoothRoute) {
                         aec = runCatching {
                             if (AcousticEchoCanceler.isAvailable()) {
@@ -739,15 +764,37 @@ class AatoVoiceController(
 
                     rec.startRecording()
 
-                    val routedName = runCatching { rec.routedDevice?.productName?.toString() }.getOrNull()
-                    val routedType = runCatching { rec.routedDevice?.type }.getOrNull()
+                    // Start 3-second silence primer right AFTER startRecording() on stock Android / LE Audio
+                    if (route.needsPostStartPrimer) {
+                        primerTrack = AudioInputRouter.startPostRecordSilencePrimer()
+                    }
+
+                    val initialRouted = runCatching { rec.routedDevice }.getOrNull()
+                    val initialLabel = AudioInputRouter.formatRoutedDeviceLabel(initialRouted, route.displayLabel)
                     Log.i(
                         "AatoVoice",
-                        "Recording active: target=${route.displayLabel} (voiceCall=${route.voiceCallModeActive}, bt=${route.isBluetoothRoute}), routed=$routedName (type=$routedType)",
+                        "Recording active: target=${route.displayLabel} (bt=${route.isBluetoothRoute}, huaweiRecipe=${route.usedHuaweiVoiceRecRecipe}), " +
+                            "routed=${initialRouted?.productName} (type=${initialRouted?.type})",
                     )
-                    if (route.isExternalDevice) {
-                        emitStatus("Mic · ${route.displayLabel}")
+                    if (route.isBluetoothRoute) {
+                        emitStatus("Waiting for ${route.displayLabel}…")
+                    } else if (route.isExternalDevice) {
+                        emitStatus("Mic · $initialLabel")
                     }
+
+                    // Re-check actual routedDevice at +800ms once audio HAL finishes switching
+                    mainHandler.postDelayed(
+                        {
+                            if (destroyed || !recordingActive.get() || sessionGen.get() != gen) return@postDelayed
+                            val liveRouted = runCatching { rec.routedDevice }.getOrNull() ?: return@postDelayed
+                            val liveIsBt = AudioInputRouter.isBluetoothDeviceType(liveRouted.type)
+                            val liveIsExt = liveRouted.type != android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC
+                            val liveLabel = AudioInputRouter.formatRoutedDeviceLabel(liveRouted, route.displayLabel)
+                            Log.i("AatoVoice", "Live routedDevice (+800ms): type=${liveRouted.type} label=$liveLabel")
+                            emitMicChanged(liveLabel, liveIsBt, liveIsExt)
+                        },
+                        800L,
+                    )
 
                     // Watch for headset / Bluetooth / USB plug & unplug during active capture
                     if (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
@@ -758,9 +805,9 @@ class AatoVoiceController(
                     }
 
                     val frameBuf = ShortArray(frameSize)
-                    var sawNonZeroPcm = false
-                    var zeroOnlySamples = 0
-                    val deadBtZeroLimitSamples = sampleRate * 5 / 2 // 2.5 seconds of literal all-zero PCM
+                    var sawNonZeroPcm = !route.isBluetoothRoute
+                    val captureStartMs = SystemClock.elapsedRealtime()
+                    val firstSoundDeadlineMs = if (btAlternateTried) 5_500L else 4_500L
 
                     while (recordingActive.get() && !destroyed && sessionGen.get() == gen) {
                         var offset = 0
@@ -776,7 +823,7 @@ class AatoVoiceController(
                         }
                         if (failed) break
                         if (offset > 0) {
-                            if (!sawNonZeroPcm && route.isBluetoothRoute) {
+                            if (!sawNonZeroPcm) {
                                 var nonZero = false
                                 for (i in 0 until offset) {
                                     if (frameBuf[i].toInt() != 0) {
@@ -786,13 +833,31 @@ class AatoVoiceController(
                                 }
                                 if (nonZero) {
                                     sawNonZeroPcm = true
+                                    // Stop silence primer as soon as real audio arrives from the headset
+                                    AudioInputRouter.stopSilencePrimer(primerTrack)
+                                    primerTrack = null
+                                    val liveRouted = runCatching { rec.routedDevice }.getOrNull()
+                                    val liveLabel = AudioInputRouter.formatRoutedDeviceLabel(liveRouted, route.displayLabel)
+                                    val liveIsBt = AudioInputRouter.isBluetoothDeviceType(liveRouted?.type)
+                                    val liveIsExt = liveRouted == null || liveRouted.type != android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC
+                                    emitMicChanged(liveLabel, liveIsBt, liveIsExt)
+                                    emitStatus("Mic · $liveLabel")
                                 } else {
-                                    zeroOnlySamples += offset
-                                    if (zeroOnlySamples >= deadBtZeroLimitSamples) {
-                                        Log.w("AatoVoice", "Bluetooth mic delivered 2.5s of pure digital zeros; falling back to built-in mic")
-                                        fallbackToBuiltIn = true
+                                    val waitedMs = SystemClock.elapsedRealtime() - captureStartMs
+                                    if (waitedMs >= firstSoundDeadlineMs) {
+                                        if (!btAlternateTried) {
+                                            Log.w(
+                                                "AatoVoice",
+                                                "Bluetooth mic delivered ${waitedMs}ms of pure zeros (huaweiRecipe=${route.usedHuaweiVoiceRecRecipe}); trying alternate AudioSource",
+                                            )
+                                            retryAlternateBtSource = true
+                                        } else {
+                                            Log.w("AatoVoice", "Bluetooth mic delivered ${waitedMs}ms of pure zeros on both sources; falling back to built-in mic")
+                                            fallbackToBuiltIn = true
+                                        }
                                         break
                                     }
+                                    continue
                                 }
                             }
                             val rmsNorm = SpeechAudioUtil.computeNormalizedRms(frameBuf, offset)
@@ -810,6 +875,9 @@ class AatoVoiceController(
                         deviceObserver = null
                         runCatching { obs.close() }
                     }
+                    routingListener?.let { l -> runCatching { recorder?.removeOnRoutingChangedListener(l) } }
+                    AudioInputRouter.stopSilencePrimer(primerTrack)
+                    primerTrack = null
                     if (activeRecorder === recorder) activeRecorder = null
                     runCatching { recorder?.stop() }
                     runCatching { aec?.release() }
@@ -817,13 +885,23 @@ class AatoVoiceController(
                     runCatching { recorder?.release() }
                     if (activeRoute === route) activeRoute = null
                     AudioInputRouter.releaseRoute(appContext, route)
-                    if (fallbackToBuiltIn && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                    if (retryAlternateBtSource && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
+                        startAudioCaptureLoop(
+                            gen = gen,
+                            frameSize = frameSize,
+                            forceSkipBluetooth = false,
+                            preferVoiceRecForBt = !preferVoiceRecForBt,
+                            btAlternateTried = true,
+                            onFrame = onFrame,
+                        )
+                    } else if (fallbackToBuiltIn && recordingActive.get() && !destroyed && sessionGen.get() == gen) {
                         emitMicChanged("Built-in mic", false, false)
-                        emitStatus("Mic · Built-in mic")
+                        emitStatus("Fallback · Built-in mic")
                         startAudioCaptureLoop(
                             gen = gen,
                             frameSize = frameSize,
                             forceSkipBluetooth = true,
+                            btAlternateTried = true,
                             onFrame = onFrame,
                         )
                     } else if (sessionGen.get() == gen) {
