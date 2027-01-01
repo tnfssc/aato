@@ -28,6 +28,8 @@ object BankingDiagnostics {
         val items: List<CheckItem>,
         val aatoSideloaded: Boolean,
         val installerPackage: String?,
+        val gpayIndiaInstalled: Boolean = false,
+        val strictUpiAppsInstalled: List<String> = emptyList(),
     ) {
         val blockerCount: Int get() = items.count { it.severity == Severity.FAIL }
         val warningCount: Int get() = items.count { it.severity == Severity.WARN }
@@ -204,10 +206,58 @@ object BankingDiagnostics {
 
         val installer = runCatching { pm.getInstallSourceInfo(ctx.packageName).installingPackageName }.getOrNull()
         val sideloaded = installer == null || installer !in TRUSTED_STORES
+        val gpayInstalled = AatoControlManager.isGPayIndiaInstalled(ctx)
+        val strictUpiApps = AatoControlManager.installedStrictUpiApps(ctx).map { it.second }
+
+        // 8. Google Pay India (v356+) UPI reboot-latch check
+        if (gpayInstalled) {
+            val prefs = page.sharath.aato.AatoApp.instance.prefs
+            val shizukuZeroA11y = prefs.shizukuControlEnabled && ShizukuControlClient.isShizukuPermitted()
+            val hasSecure = AatoControlManager.hasSecureSettingsPermission(ctx)
+            val onDemandOn = hasSecure && prefs.onDemandControlEnabled
+            items.add(
+                0,
+                when {
+                    shizukuZeroA11y && !aatoA11yActive && !aatoA11yCompEnabled -> CheckItem(
+                        id = "gpay_india_upi",
+                        title = "Google Pay India · Zero-A11y safe",
+                        detail = "Shizuku UiAutomation controls the screen without ever enabling Accessibility. If GPay latched earlier, one final reboot clears it permanently.",
+                        severity = Severity.PASS,
+                    )
+                    aatoA11yActive -> CheckItem(
+                        id = "gpay_india_upi",
+                        title = "Google Pay India · UPI reboot-latch risk",
+                        detail = "GPay 356+ latches active Accessibility Services until a full reboot. Switch to Zero-Accessibility Mode (Shizuku) below and reboot once.",
+                        severity = Severity.FAIL,
+                    )
+                    onDemandOn && !aatoA11yCompEnabled -> CheckItem(
+                        id = "gpay_india_upi",
+                        title = "Google Pay India · Hidden while idle",
+                        detail = "Off & hidden while idle. Note: GPay 356+ may re-latch after an On-Demand task enables Accessibility — use Zero-Accessibility Mode (Shizuku) to avoid reboots.",
+                        severity = Severity.WARN,
+                    )
+                    !aatoA11yCompEnabled -> CheckItem(
+                        id = "gpay_india_upi",
+                        title = "Google Pay India · Hidden & paused",
+                        detail = "Aato Accessibility is off & hidden. Reboot once if GPay already showed the reboot prompt.",
+                        severity = Severity.PASS,
+                    )
+                    else -> CheckItem(
+                        id = "gpay_india_upi",
+                        title = "Google Pay India · Component visible",
+                        detail = "Enable Zero-Accessibility Mode (Shizuku) or Banking Safe to hide Aato's Accessibility component.",
+                        severity = Severity.WARN,
+                    )
+                },
+            )
+        }
+
         return Report(
             items = items,
             aatoSideloaded = sideloaded,
             installerPackage = installer,
+            gpayIndiaInstalled = gpayInstalled,
+            strictUpiAppsInstalled = strictUpiApps,
         )
     }
 

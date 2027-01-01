@@ -10,13 +10,15 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -57,6 +60,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -69,11 +74,17 @@ import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
 import page.sharath.aato.service.BankingDiagnostics
+import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoTypography
-import page.sharath.aato.ui.theme.TABULAR_NUMS
 import java.util.Locale
+
+private enum class ControlModeChoice {
+    SHIZUKU_NO_A11Y,
+    ON_DEMAND_A11Y,
+    STANDARD_A11Y,
+}
 
 private data class InstalledAppEntry(
     val packageName: String,
@@ -82,8 +93,10 @@ private data class InstalledAppEntry(
 )
 
 /**
- * Bone-crafted Banking Compatibility sheet giving users full control over how Aato behaves
- * alongside strict banking, UPI, payment, and RASP-hardened apps — plus live device preflight checks.
+ * Clean, calm Control & Banking sheet:
+ * 1. Live status hero card (1 clear status + 1 clear action)
+ * 2. Single 3-option Control Mode selector (mutually exclusive — no duplicate buttons)
+ * 3. Collapsible "Device check & advanced" drawer (preflight diagnostics, protected apps, toggles)
  */
 @Composable
 fun BankingSafetySheet(
@@ -117,7 +130,7 @@ fun BankingSafetySheet(
     ) { granted ->
         notificationsAllowed = granted && NotificationManagerCompat.from(ctx).areNotificationsEnabled()
     }
-    val ensureNotificationsForBanking: () -> Unit = {
+    val ensureNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -125,15 +138,18 @@ fun BankingSafetySheet(
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+
     var shizukuStatus by remember { mutableStateOf(ShizukuGrantHelper.status(ctx)) }
     var shizukuBusy by remember { mutableStateOf(false) }
-    var shizukuFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var feedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var diagRefreshTick by remember { mutableIntStateOf(0) }
     var copiedCmd by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     var appQuery by remember { mutableStateOf("") }
     var showAllApps by remember { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
 
+    val shizukuEnabled = remember(prefsVersion) { app.prefs.shizukuControlEnabled }
     val onDemandEnabled = remember(prefsVersion) { app.prefs.onDemandControlEnabled }
     val hideOverlay = remember(prefsVersion) { app.prefs.hideOverlayInBankingApps }
     val autoPause = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
@@ -144,9 +160,19 @@ fun BankingSafetySheet(
     val excludedPackages = remember(prefsVersion) { app.prefs.bankingExcludedPackages }
 
     val adbCommand = remember(ctx.packageName) { AatoControlManager.adbGrantCommand(ctx) }
-
     val diagReport = remember(a11yConnected, notifConnected, prefsVersion, diagRefreshTick) {
         BankingDiagnostics.scan(ctx)
+    }
+
+    // Track which radio option is currently expanded/selected in the picker
+    var selectedMode by remember(shizukuEnabled, onDemandEnabled, hasSecureSettings) {
+        mutableStateOf(
+            when {
+                shizukuEnabled -> ControlModeChoice.SHIZUKU_NO_A11Y
+                onDemandEnabled && hasSecureSettings -> ControlModeChoice.ON_DEMAND_A11Y
+                else -> ControlModeChoice.STANDARD_A11Y
+            },
+        )
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -172,7 +198,8 @@ fun BankingSafetySheet(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(showAdvanced) {
+        if (!showAdvanced || installedApps.isNotEmpty()) return@LaunchedEffect
         installedApps = withContext(Dispatchers.IO) {
             runCatching {
                 val pm = ctx.packageManager
@@ -197,15 +224,50 @@ fun BankingSafetySheet(
         }
     }
 
-    val onDemandActive = onDemandEnabled && hasSecureSettings
+    val shizukuRunning = shizukuStatus == ShizukuGrantHelper.Status.READY
+    val shizukuReady = shizukuEnabled && shizukuRunning && ShizukuGrantHelper.hasShizukuPermission()
+    val onDemandActive = !shizukuEnabled && onDemandEnabled && hasSecureSettings
     val a11yCompVisible = remember(a11yConnected, prefsVersion, diagRefreshTick) {
         AatoControlManager.isAccessibilityComponentEnabled(ctx)
     }
     val bankingSafeNow = !a11yConnected && (!deepShield || !a11yCompVisible)
 
+    val openShizukuOrHint: () -> Unit = {
+        val launch = ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launch != null) {
+            ctx.startActivity(launch)
+        } else {
+            feedback = false to "Install Shizuku from Play Store or GitHub first, then start it."
+        }
+    }
+
+    val activateShizukuNoA11y: () -> Unit = {
+        shizukuStatus = ShizukuGrantHelper.status(ctx)
+        if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
+            shizukuBusy = true
+            feedback = null
+            ShizukuGrantHelper.enableZeroAccessibilityMode(ctx) { ok, msg ->
+                shizukuBusy = false
+                feedback = ok to msg
+                hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                if (ok) {
+                    selectedMode = ControlModeChoice.SHIZUKU_NO_A11Y
+                    AatoHaptics.confirm(view)
+                } else {
+                    AatoHaptics.reject(view)
+                }
+                diagRefreshTick++
+            }
+        } else {
+            openShizukuOrHint()
+        }
+    }
+
     val statusDotColor by animateColorAsState(
         targetValue = when {
-            bankingSafeNow -> AatoColors.Emerald
+            shizukuReady && bankingSafeNow -> AatoColors.Emerald
+            onDemandActive && !a11yConnected -> AatoColors.Emerald
+            bankingSafeNow && pausedByUser -> AatoColors.Emerald
             liveState.running -> AatoColors.Primary
             else -> AatoColors.Amber
         },
@@ -213,36 +275,39 @@ fun BankingSafetySheet(
         label = "banking_status_dot",
     )
 
-    val statusHeadline = when {
-        onDemandActive && !a11yConnected -> "On-demand · Hidden & safe"
-        onDemandActive && a11yConnected -> "On-demand · Active for task"
-        bankingSafeNow -> "Banking Safe · Hidden"
-        !a11yConnected -> "Screen Control off"
-        else -> "Screen Control active"
+    val statusTitle = when {
+        shizukuReady && bankingSafeNow -> "Safe for banking & UPI"
+        shizukuEnabled && !shizukuReady -> "Start Shizuku to use Aato"
+        onDemandActive && !a11yConnected -> "Auto-off when idle · Safe"
+        onDemandActive && a11yConnected -> "Active for current task"
+        bankingSafeNow && pausedByUser -> "Paused for banking"
+        a11yConnected -> "Accessibility is always on"
+        else -> "Screen Control is off"
     }
 
-    val statusDetail = when {
+    val statusSubtitle = when {
+        shizukuReady && bankingSafeNow ->
+            if (diagReport.gpayIndiaInstalled) {
+                "Running via Shizuku with Accessibility permanently off. Reboot once if GPay previously asked to restart."
+            } else {
+                "Running via Shizuku with Accessibility permanently off & hidden."
+            }
+        shizukuEnabled && !shizukuReady ->
+            "Accessibility stays off & hidden. Open Shizuku and tap Start after a reboot."
         onDemandActive && !a11yConnected ->
-            "Accessibility is off and hidden while idle. Banking apps open cleanly and Aato turns it on only during active screen tasks."
+            "Accessibility turns on only during tasks and hides automatically when done."
         onDemandActive && a11yConnected ->
-            "Will disable and hide Accessibility automatically as soon as the current task finishes."
-        bankingSafeNow ->
-            "Aato's Accessibility and Notification components are off & hidden from installed-service scanners. Tap Resume when done banking."
-        !a11yConnected ->
-            "Accessibility is off. Tap Banking Safe below to also hide manifest components from strict sideload scanners."
+            "Accessibility will turn off and hide automatically as soon as this task finishes."
+        bankingSafeNow && pausedByUser ->
+            "Accessibility is off & hidden. Tap Resume when you're done banking."
+        a11yConnected ->
+            if (diagReport.gpayIndiaInstalled) {
+                "Google Pay India blocks UPI payments while Accessibility is on. Switch to No Accessibility below."
+            } else {
+                "Strict banking apps may block launch while Accessibility is on."
+            }
         else ->
-            "Strict banking apps block launch while any third-party Accessibility Service is enabled or visible. Tap Banking Safe before opening your bank, or enable On-demand mode."
-    }
-
-    val protectedAppsCount = remember(installedApps, extraPackages, excludedPackages) {
-        installedApps.count { entry ->
-            BankingAppMatcher.isProtected(
-                packageName = entry.packageName,
-                appLabel = entry.label,
-                extraProtected = extraPackages,
-                excluded = excludedPackages,
-            )
-        }
+            "Pick a control mode below to let Aato navigate apps for you."
     }
 
     Column(
@@ -276,28 +341,32 @@ fun BankingSafetySheet(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Banking compatibility",
+                    text = "Control & Banking",
                     style = AatoTypography.titleLarge,
                     color = AatoColors.Ink,
                 )
                 Text(
-                    text = "Full-class banking, RASP & lockscreen shield",
+                    text = "Choose how Aato controls your phone",
                     style = AatoTypography.bodySmall,
                     color = AatoColors.SubInk,
                 )
             }
         }
 
-        // Card 1 — Live Status + One-Tap Banking Safe / Resume
+        // 1. Live Status Hero Card (1 clear status + at most 1 contextual action)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .boneSurface(
                     shape = RoundedCornerShape(20.dp),
                     background = AatoColors.Surface,
-                    border = if (bankingSafeNow) AatoColors.EmeraldStroke else AatoColors.SurfaceBorder,
+                    border = if (shizukuReady || (onDemandActive && !a11yConnected) || (bankingSafeNow && pausedByUser)) {
+                        AatoColors.EmeraldStroke
+                    } else {
+                        AatoColors.SurfaceBorder
+                    },
                 )
-                .padding(15.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -310,284 +379,542 @@ fun BankingSafetySheet(
                     size = 8.dp,
                 )
                 Text(
-                    text = statusHeadline,
-                    style = AatoTypography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    text = statusTitle,
+                    style = AatoTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = AatoColors.Ink,
                     modifier = Modifier.weight(1f),
                 )
             }
             Text(
-                text = statusDetail,
-                style = AatoTypography.bodySmall.copy(lineHeight = 17.sp),
+                text = statusSubtitle,
+                style = AatoTypography.bodySmall.copy(lineHeight = 18.sp),
                 color = AatoColors.SubInk,
             )
 
-            val canActivateBankingSafe = a11yConnected || (deepShield && a11yCompVisible)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .testTag("aato_banking_pause_toggle")
-                    .boneSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        background = if (canActivateBankingSafe) AatoColors.Primary else AatoColors.SurfaceRaised,
-                        border = if (canActivateBankingSafe) AatoColors.Primary else AatoColors.SurfaceBorder,
-                    )
-                    .aatoPress(pressedScale = 0.97f, haptic = true) {
-                        if (canActivateBankingSafe) {
-                            AatoHaptics.confirm(view)
-                            ensureNotificationsForBanking()
-                            AatoControlManager.pauseForBanking(ctx)
-                        } else {
-                            AatoHaptics.tick(view)
-                            AatoControlManager.resumeControl(ctx)
-                        }
+            // Single contextual hero action (only shown when action is actually needed)
+            val heroAction: Pair<String, () -> Unit>? = when {
+                shizukuEnabled && !shizukuReady ->
+                    (if (shizukuRunning) "Reconnect Shizuku" else "Open Shizuku") to activateShizukuNoA11y
+                a11yConnected ->
+                    "Pause for banking" to {
+                        AatoHaptics.confirm(view)
+                        ensureNotifications()
+                        AatoControlManager.pauseForBanking(ctx)
                         diagRefreshTick++
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = when {
-                        canActivateBankingSafe -> "Enable Banking Safe (Hide & Pause)"
-                        hasSecureSettings -> "Resume Screen Control"
-                        else -> "Restore & Re-enable Control"
-                    },
-                    style = AatoTypography.labelLarge.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = if (canActivateBankingSafe) AatoColors.OnPrimary else AatoColors.Ink,
-                )
+                    }
+                pausedByUser && !shizukuEnabled ->
+                    (if (hasSecureSettings) "Resume Aato" else "Re-enable Accessibility") to {
+                        AatoHaptics.tick(view)
+                        AatoControlManager.resumeControl(ctx)
+                        diagRefreshTick++
+                    }
+                else -> null
+            }
+
+            if (heroAction != null) {
+                val isPrimary = !pausedByUser || (shizukuEnabled && !shizukuReady)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("aato_banking_pause_toggle")
+                        .boneSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            background = if (isPrimary) AatoColors.Primary else AatoColors.SurfaceRaised,
+                            border = if (isPrimary) AatoColors.Primary else AatoColors.SurfaceBorder,
+                        )
+                        .aatoPress(enabled = !shizukuBusy, pressedScale = 0.97f, haptic = true) {
+                            heroAction.second()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (shizukuBusy) "Connecting…" else heroAction.first,
+                        style = AatoTypography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (isPrimary) AatoColors.OnPrimary else AatoColors.Ink,
+                    )
+                }
             }
         }
 
-        // Section 2 — LIVE PREFLIGHT DIAGNOSTICS
+        // 2. Single 3-option Control Mode Selector
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                BankingSectionLabel(
-                    when {
-                        diagReport.blockerCount > 0 -> "DEVICE PREFLIGHT · ${diagReport.blockerCount} BLOCKER"
-                        diagReport.warningCount > 0 -> "DEVICE PREFLIGHT · ${diagReport.warningCount} NOTICE"
-                        else -> "DEVICE PREFLIGHT · ALL CLEAR"
-                    },
-                )
-                Text(
-                    text = "Rescan",
-                    style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
-                    color = AatoColors.Primary,
-                    modifier = Modifier
-                        .aatoPress(pressedScale = 0.94f, haptic = true) {
-                            hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
-                            diagRefreshTick++
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-            }
-
+            BankingSectionLabel("CONTROL MODE")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .testTag("aato_zero_a11y_shizuku_card")
                     .boneSurface(
                         shape = RoundedCornerShape(20.dp),
                         background = AatoColors.Surface,
                         border = AatoColors.SurfaceBorder,
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ),
             ) {
-                diagReport.items.forEachIndexed { idx, item ->
-                    if (idx > 0) {
-                        AatoHairlineDivider(startInset = 18.dp, endInset = 0.dp)
-                    }
-                    Row(
+                // Option 1: No Accessibility (Shizuku)
+                ModeOptionRow(
+                    title = "No Accessibility (Shizuku)",
+                    subtitle = "Never turns on Accessibility. Best for Google Pay India & strict banks.",
+                    badge = if (shizukuReady) "Active" else if (diagReport.gpayIndiaInstalled || shizukuRunning) "Best for UPI" else null,
+                    badgePositive = shizukuReady,
+                    selected = selectedMode == ControlModeChoice.SHIZUKU_NO_A11Y,
+                    onClick = {
+                        AatoHaptics.tick(view)
+                        selectedMode = ControlModeChoice.SHIZUKU_NO_A11Y
+                        feedback = null
+                        if (!shizukuEnabled && shizukuRunning && ShizukuGrantHelper.hasShizukuPermission()) {
+                            activateShizukuNoA11y()
+                        }
+                    },
+                )
+                AnimatedVisibility(
+                    visible = selectedMode == ControlModeChoice.SHIZUKU_NO_A11Y && !shizukuReady,
+                    enter = fadeIn(tween(AatoMotion.FAST_MS)) + expandVertically(),
+                    exit = fadeOut(tween(AatoMotion.FAST_MS)) + shrinkVertically(),
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(start = 44.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val dot = when (item.severity) {
-                            BankingDiagnostics.Severity.PASS -> AatoColors.Emerald
-                            BankingDiagnostics.Severity.WARN -> AatoColors.Amber
-                            BankingDiagnostics.Severity.FAIL -> AatoColors.Danger
-                        }
-                        AatoPulsingDot(color = dot, pulsing = false, size = 7.dp)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        Text(
+                            text = if (shizukuRunning) {
+                                "Shizuku is running. Tap Connect to switch — Accessibility will stay off."
+                            } else {
+                                "1. Open Shizuku and tap Start\n2. Return here and tap Connect"
+                            },
+                            style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = AatoColors.SubInk,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .testTag("aato_btn_enable_zero_a11y")
+                                .boneSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    background = if (shizukuRunning) AatoColors.Primary else AatoColors.SurfaceRaised,
+                                    border = if (shizukuRunning) AatoColors.Primary else AatoColors.SurfaceBorder,
+                                )
+                                .aatoPress(enabled = !shizukuBusy, pressedScale = 0.97f, haptic = true) {
+                                    activateShizukuNoA11y()
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = item.title,
-                                style = AatoTypography.labelLarge.copy(fontSize = 13.sp),
-                                color = AatoColors.Ink,
+                                text = when {
+                                    shizukuBusy -> "Connecting Shizuku…"
+                                    shizukuRunning -> "Connect Shizuku"
+                                    shizukuStatus == ShizukuGrantHelper.Status.INSTALLED_NOT_RUNNING -> "Open Shizuku"
+                                    else -> "Install Shizuku first"
+                                },
+                                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (shizukuRunning) AatoColors.OnPrimary else AatoColors.Ink,
                             )
+                        }
+                    }
+                }
+
+                AatoHairlineDivider(startInset = 44.dp)
+
+                // Option 2: Auto-off when idle (On-Demand via WRITE_SECURE_SETTINGS)
+                ModeOptionRow(
+                    title = "Auto-off when idle",
+                    subtitle = "Turns Accessibility on only during a task. Works after reboots without Shizuku.",
+                    badge = if (onDemandActive) "Active" else null,
+                    badgePositive = onDemandActive,
+                    selected = selectedMode == ControlModeChoice.ON_DEMAND_A11Y,
+                    onClick = {
+                        AatoHaptics.tick(view)
+                        selectedMode = ControlModeChoice.ON_DEMAND_A11Y
+                        feedback = null
+                        if (hasSecureSettings) {
+                            app.prefs.shizukuControlEnabled = false
+                            ShizukuControlClient.unbindAndStop()
+                            app.prefs.onDemandControlEnabled = true
+                            AatoControlManager.releaseAfterRunIfIdle(ctx)
+                            diagRefreshTick++
+                        }
+                    },
+                    modifier = Modifier.testTag("aato_toggle_on_demand_control"),
+                )
+                AnimatedVisibility(
+                    visible = selectedMode == ControlModeChoice.ON_DEMAND_A11Y && !hasSecureSettings,
+                    enter = fadeIn(tween(AatoMotion.FAST_MS)) + expandVertically(),
+                    exit = fadeOut(tween(AatoMotion.FAST_MS)) + shrinkVertically(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 44.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "One-time permission grant (persists across reboots — turn debugging off afterward):",
+                            style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = AatoColors.SubInk,
+                        )
+                        if (shizukuRunning) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .testTag("aato_btn_shizuku_grant")
+                                    .boneSurface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        background = AatoColors.Primary,
+                                        border = AatoColors.Primary,
+                                    )
+                                    .aatoPress(enabled = !shizukuBusy, pressedScale = 0.97f, haptic = true) {
+                                        shizukuBusy = true
+                                        feedback = null
+                                        ShizukuGrantHelper.requestAndGrantWriteSecureSettings(ctx) { ok, msg ->
+                                            shizukuBusy = false
+                                            feedback = ok to msg
+                                            hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                                            if (ok && hasSecureSettings) {
+                                                AatoHaptics.confirm(view)
+                                                app.prefs.shizukuControlEnabled = false
+                                                ShizukuControlClient.unbindAndStop()
+                                                app.prefs.onDemandControlEnabled = true
+                                                AatoControlManager.releaseAfterRunIfIdle(ctx)
+                                            } else {
+                                                AatoHaptics.reject(view)
+                                            }
+                                            diagRefreshTick++
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (shizukuBusy) "Granting…" else "Grant in 1 tap via Shizuku",
+                                    style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = AatoColors.OnPrimary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .boneSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    background = AatoColors.Canvas,
+                                    border = AatoColors.SurfaceBorder,
+                                )
+                                .aatoPress(pressedScale = 0.98f, haptic = true) {
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("aato_adb_cmd", adbCommand))
+                                    AatoHaptics.confirm(view)
+                                    copiedCmd = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("aato_copy_adb_grant"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
-                                text = item.detail,
-                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                                color = AatoColors.SubInk,
+                                text = adbCommand,
+                                style = AatoTypography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = AatoColors.Ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (copiedCmd) {
+                                CheckIcon(color = AatoColors.Emerald, size = 15.dp)
+                            } else {
+                                CopyIcon(color = AatoColors.SubInk, size = 15.dp)
+                            }
+                        }
+                    }
+                }
+
+                AatoHairlineDivider(startInset = 44.dp)
+
+                // Option 3: Standard Accessibility
+                ModeOptionRow(
+                    title = "Standard Accessibility",
+                    subtitle = "Always on with floating orb. Pause before opening strict banking apps.",
+                    badge = if (!shizukuEnabled && !onDemandActive && a11yConnected) "Active" else null,
+                    badgePositive = false,
+                    selected = selectedMode == ControlModeChoice.STANDARD_A11Y,
+                    onClick = {
+                        AatoHaptics.tick(view)
+                        selectedMode = ControlModeChoice.STANDARD_A11Y
+                        feedback = null
+                        if (shizukuEnabled || onDemandEnabled) {
+                            app.prefs.shizukuControlEnabled = false
+                            ShizukuControlClient.unbindAndStop()
+                            app.prefs.onDemandControlEnabled = false
+                            if (hasSecureSettings) {
+                                AatoControlManager.enableServiceViaSecureSettings(ctx)
+                            }
+                            diagRefreshTick++
+                        }
+                    },
+                )
+                AnimatedVisibility(
+                    visible = selectedMode == ControlModeChoice.STANDARD_A11Y,
+                    enter = fadeIn(tween(AatoMotion.FAST_MS)) + expandVertically(),
+                    exit = fadeOut(tween(AatoMotion.FAST_MS)) + shrinkVertically(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 44.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (!a11yConnected) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .boneSurface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        background = AatoColors.SurfaceRaised,
+                                        border = AatoColors.SurfaceBorder,
+                                    )
+                                    .aatoPress(pressedScale = 0.97f, haptic = true) {
+                                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Open Accessibility Settings",
+                                    style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = AatoColors.Ink,
+                                )
+                            }
+                        }
+                        CompactInlineToggle(
+                            title = "Hide floating orb in banking apps",
+                            checked = hideOverlay,
+                            onToggle = {
+                                val next = !hideOverlay
+                                app.prefs.hideOverlayInBankingApps = next
+                                if (!next) AatoAccessibilityService.instance?.overlay?.setInProtectedApp(false)
+                            },
+                            modifier = Modifier.testTag("aato_toggle_hide_orb_banking"),
+                        )
+                        CompactInlineToggle(
+                            title = "Auto-pause when opening a bank",
+                            checked = autoPause,
+                            onToggle = {
+                                val next = !autoPause
+                                app.prefs.autoPauseForBankingApps = next
+                                if (next) ensureNotifications()
+                                AatoAccessibilityService.instance?.let { svc ->
+                                    if (!svc.automationProfileActive) svc.setAutomationProfileActive(false)
+                                }
+                            },
+                            modifier = Modifier.testTag("aato_toggle_auto_pause_banking"),
+                        )
+                        if (!notificationsAllowed && (autoPause || pausedByUser)) {
+                            Text(
+                                text = "Notifications are off — tap to allow the 1-tap Re-enable shortcut.",
+                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = AatoColors.Amber,
+                                modifier = Modifier.aatoPress(pressedScale = 0.98f, haptic = true) {
+                                    if (Build.VERSION.SDK_INT >= 33 &&
+                                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+                                        PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        runCatching {
+                                            ctx.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                    .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
+
+            // Inline feedback banner (if any action just ran)
+            feedback?.let { (ok, msg) ->
+                Text(
+                    text = msg,
+                    style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.5.sp),
+                    color = if (ok) AatoColors.Emerald else AatoColors.Amber,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
         }
 
-        // Section 3 — ON-DEMAND CONTROL (Best Fix via WRITE_SECURE_SETTINGS)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BankingSectionLabel("ON-DEMAND SCREEN CONTROL")
-            Column(
+        // 3. Collapsed "Device check & advanced" drawer (preflight + protected apps + deep toggles)
+        val issueCount = diagReport.blockerCount + diagReport.warningCount
+        val diagSummary = when {
+            diagReport.blockerCount > 0 -> "${diagReport.blockerCount} blocker"
+            diagReport.warningCount > 0 -> "${diagReport.warningCount} notice"
+            else -> "All clear"
+        }
+        val diagSummaryColor = when {
+            diagReport.blockerCount > 0 -> AatoColors.Danger
+            diagReport.warningCount > 0 -> AatoColors.Amber
+            else -> AatoColors.Emerald
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .boneSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    background = AatoColors.Surface,
+                    border = AatoColors.SurfaceBorder,
+                ),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .boneSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        background = AatoColors.Surface,
-                        border = AatoColors.SurfaceBorder,
-                    )
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .testTag("aato_banking_advanced_toggle")
+                    .aatoPress(pressedScale = 0.99f, haptic = true) { showAdvanced = !showAdvanced }
+                    .padding(horizontal = 15.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
+                AatoPulsingDot(color = diagSummaryColor, pulsing = false, size = 7.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Device check & advanced",
+                        style = AatoTypography.labelLarge,
+                        color = AatoColors.Ink,
+                    )
+                    Text(
+                        text = if (showAdvanced) "Preflight checks, protected apps & stealth options" else "$diagSummary · Tap for details",
+                        style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = if (!showAdvanced && issueCount > 0) diagSummaryColor else AatoColors.SubInk,
+                    )
+                }
+                ChevronIcon(
+                    direction = if (showAdvanced) "up" else "down",
+                    color = AatoColors.Muted,
+                    size = 14.dp,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showAdvanced,
+                enter = fadeIn(tween(AatoMotion.FAST_MS)) + expandVertically(),
+                exit = fadeOut(tween(AatoMotion.FAST_MS)) + shrinkVertically(),
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aatoPress(
-                            enabled = hasSecureSettings,
-                            pressedScale = 0.99f,
-                            haptic = true,
-                        ) {
-                            val next = !onDemandEnabled
-                            app.prefs.onDemandControlEnabled = next
-                            if (next) {
-                                AatoControlManager.releaseAfterRunIfIdle(ctx)
-                            } else {
-                                AatoControlManager.enableServiceViaSecureSettings(ctx)
-                            }
-                            diagRefreshTick++
-                        }
-                        .testTag("aato_toggle_on_demand_control"),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(start = 15.dp, end = 15.dp, bottom = 15.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
+
+                    // Preflight items
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        BankingSectionLabel("DEVICE PREFLIGHT")
                         Text(
-                            text = "Enable only during tasks",
-                            style = AatoTypography.labelLarge,
-                            color = if (hasSecureSettings) AatoColors.Ink else AatoColors.SubInk,
-                        )
-                        Text(
-                            text = if (onDemandActive) {
-                                "Accessibility stays off & hidden while idle · all banking apps work"
-                            } else {
-                                "Keeps Accessibility completely off & hidden until Aato runs a screen command"
-                            },
-                            style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = AatoColors.SubInk,
+                            text = "Rescan",
+                            style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
+                            color = AatoColors.Primary,
+                            modifier = Modifier
+                                .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                    hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                                    shizukuStatus = ShizukuGrantHelper.status(ctx)
+                                    diagRefreshTick++
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
-                    Spacer(Modifier.width(12.dp))
-                    AatoToggle(
-                        checked = onDemandActive,
-                        onToggle = {
-                            if (!hasSecureSettings) {
-                                AatoHaptics.reject(view)
-                                return@AatoToggle
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        diagReport.items.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                val dot = when (item.severity) {
+                                    BankingDiagnostics.Severity.PASS -> AatoColors.Emerald
+                                    BankingDiagnostics.Severity.WARN -> AatoColors.Amber
+                                    BankingDiagnostics.Severity.FAIL -> AatoColors.Danger
+                                }
+                                AatoPulsingDot(color = dot, pulsing = false, size = 6.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = AatoTypography.labelMedium.copy(fontSize = 12.5.sp),
+                                        color = AatoColors.Ink,
+                                    )
+                                    Text(
+                                        text = item.detail,
+                                        style = AatoTypography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.5.sp),
+                                        color = AatoColors.SubInk,
+                                    )
+                                }
                             }
-                            val next = !onDemandEnabled
-                            app.prefs.onDemandControlEnabled = next
-                            if (next) {
-                                AatoControlManager.releaseAfterRunIfIdle(ctx)
-                            } else {
-                                AatoControlManager.enableServiceViaSecureSettings(ctx)
+                        }
+                    }
+
+                    AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
+
+                    // Stealth sub-toggles
+                    CompactInlineToggle(
+                        title = "Deep component hiding (hide from sideload scanners)",
+                        checked = deepShield,
+                        onToggle = {
+                            val next = !deepShield
+                            app.prefs.deepBankingShieldEnabled = next
+                            if (!next && !shizukuEnabled) {
+                                AatoControlManager.ensureAccessibilityComponentEnabled(ctx)
+                                AatoControlManager.ensureNotificationComponentEnabled(ctx)
                             }
                             diagRefreshTick++
                         },
+                        modifier = Modifier.testTag("aato_toggle_deep_shield"),
                     )
-                }
+                    CompactInlineToggle(
+                        title = "Also pause Notification Listener in Banking Safe",
+                        checked = pauseNotifs,
+                        onToggle = { app.prefs.pauseNotificationsInBankingSafe = !pauseNotifs },
+                        modifier = Modifier.testTag("aato_toggle_pause_notifs"),
+                    )
 
-                if (hasSecureSettings) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        CheckIcon(color = AatoColors.Emerald, size = 14.dp)
-                        Text(
-                            text = "Auto-toggle permission granted · works with USB Debugging off",
-                            style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                            color = AatoColors.Emerald,
-                        )
-                    }
-                } else {
                     AatoHairlineDivider(startInset = 0.dp, endInset = 0.dp)
-                    Text(
-                        text = "One-time setup (Shizuku or ADB): grant WRITE_SECURE_SETTINGS so Aato automatically turns Screen Control off & hidden while idle, and on only when you send a task. Persists across reboots — turn Shizuku & USB Debugging back off afterward.",
-                        style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                        color = AatoColors.SubInk,
-                    )
 
-                    // 1-tap Shizuku button (no PC required!)
-                    val shizukuBtnLabel = when {
-                        shizukuBusy -> "Granting via Shizuku…"
-                        shizukuStatus == ShizukuGrantHelper.Status.READY -> "Grant in 1 tap via Shizuku"
-                        shizukuStatus == ShizukuGrantHelper.Status.INSTALLED_NOT_RUNNING -> "Shizuku installed · Start Shizuku first"
-                        else -> "Grant via Shizuku (no PC needed)"
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                            .testTag("aato_btn_shizuku_grant")
-                            .boneSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                background = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.Primary else AatoColors.SurfaceRaised,
-                                border = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.Primary else AatoColors.SurfaceBorder,
+                    // Protected Apps picker
+                    val protectedCount = remember(installedApps, extraPackages, excludedPackages) {
+                        installedApps.count { entry ->
+                            BankingAppMatcher.isProtected(
+                                packageName = entry.packageName,
+                                appLabel = entry.label,
+                                extraProtected = extraPackages,
+                                excluded = excludedPackages,
                             )
-                            .aatoPress(enabled = !shizukuBusy, pressedScale = 0.97f, haptic = true) {
-                                shizukuStatus = ShizukuGrantHelper.status(ctx)
-                                if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
-                                    shizukuBusy = true
-                                    shizukuFeedback = null
-                                    ShizukuGrantHelper.requestAndGrantWriteSecureSettings(ctx) { ok, msg ->
-                                        shizukuBusy = false
-                                        shizukuFeedback = ok to msg
-                                        hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
-                                        if (ok && hasSecureSettings) {
-                                            AatoHaptics.confirm(view)
-                                            app.prefs.onDemandControlEnabled = true
-                                            AatoControlManager.releaseAfterRunIfIdle(ctx)
-                                        } else {
-                                            AatoHaptics.reject(view)
-                                        }
-                                        diagRefreshTick++
-                                    }
-                                } else {
-                                    val launchShizuku = ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                                    if (launchShizuku != null) {
-                                        ctx.startActivity(launchShizuku)
-                                    } else {
-                                        shizukuFeedback = false to "Install Shizuku (or run the 1-line ADB command below once)."
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = shizukuBtnLabel,
-                            style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (shizukuStatus == ShizukuGrantHelper.Status.READY) AatoColors.OnPrimary else AatoColors.Ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        }
                     }
-
-                    shizukuFeedback?.let { (ok, msg) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        BankingSectionLabel("PROTECTED APPS ($protectedCount)")
                         Text(
-                            text = msg,
-                            style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                            color = if (ok) AatoColors.Emerald else AatoColors.Amber,
+                            text = if (showAllApps) "Detected only" else "Browse all",
+                            style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
+                            color = AatoColors.Primary,
+                            modifier = Modifier
+                                .aatoPress(pressedScale = 0.94f, haptic = true) { showAllApps = !showAllApps }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
 
@@ -599,262 +926,61 @@ fun BankingSafetySheet(
                                 background = AatoColors.Canvas,
                                 border = AatoColors.SurfaceBorder,
                             )
-                            .aatoPress(pressedScale = 0.98f, haptic = true) {
-                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("aato_adb_cmd", adbCommand))
-                                AatoHaptics.confirm(view)
-                                copiedCmd = true
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("aato_copy_adb_grant"),
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = adbCommand,
-                            style = AatoTypography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                            ),
-                            color = AatoColors.Ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (copiedCmd) {
-                            CheckIcon(color = AatoColors.Emerald, size = 15.dp)
-                        } else {
-                            CopyIcon(color = AatoColors.SubInk, size = 15.dp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Section 4 — AUTOMATIC PROTECTIONS (Zero-ADB)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BankingSectionLabel("AUTOMATIC PROTECTIONS")
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .boneSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        background = AatoColors.Surface,
-                        border = AatoColors.SurfaceBorder,
-                    ),
-            ) {
-                BankingToggleRow(
-                    title = "Deep component hiding",
-                    subtitle = "Hides Accessibility & Notification service components from strict sideload scanners while paused or idle",
-                    checked = deepShield,
-                    onToggle = {
-                        val next = !deepShield
-                        app.prefs.deepBankingShieldEnabled = next
-                        if (!next) {
-                            AatoControlManager.ensureAccessibilityComponentEnabled(ctx)
-                            AatoControlManager.ensureNotificationComponentEnabled(ctx)
-                        }
-                        diagRefreshTick++
-                    },
-                    modifier = Modifier.testTag("aato_toggle_deep_shield"),
-                )
-                AatoHairlineDivider(startInset = 14.dp)
-                BankingToggleRow(
-                    title = "Pause Notification Listener too",
-                    subtitle = "Unbinds Notification Ledger in Banking Safe so banks don't flag notification access",
-                    checked = pauseNotifs,
-                    onToggle = {
-                        app.prefs.pauseNotificationsInBankingSafe = !pauseNotifs
-                    },
-                    modifier = Modifier.testTag("aato_toggle_pause_notifs"),
-                )
-                AatoHairlineDivider(startInset = 14.dp)
-                BankingToggleRow(
-                    title = "Hide floating orb in banking apps",
-                    subtitle = "Removes overlays over protected apps & lockscreen to prevent obscured-touch blocks",
-                    checked = hideOverlay,
-                    onToggle = {
-                        val next = !hideOverlay
-                        app.prefs.hideOverlayInBankingApps = next
-                        if (!next) {
-                            AatoAccessibilityService.instance?.overlay?.setInProtectedApp(false)
-                        }
-                    },
-                    modifier = Modifier.testTag("aato_toggle_hide_orb_banking"),
-                )
-                AatoHairlineDivider(startInset = 14.dp)
-                BankingToggleRow(
-                    title = "Auto-pause on banking apps",
-                    subtitle = "Turns off automatically when idle, or shows a 1-tap Turn off option while live",
-                    checked = autoPause,
-                    onToggle = {
-                        val next = !autoPause
-                        app.prefs.autoPauseForBankingApps = next
-                        if (next) ensureNotificationsForBanking()
-                        AatoAccessibilityService.instance?.let { svc ->
-                            if (!svc.automationProfileActive) svc.setAutomationProfileActive(false)
-                        }
-                    },
-                    modifier = Modifier.testTag("aato_toggle_auto_pause_banking"),
-                )
-                if (!notificationsAllowed && (autoPause || pausedByUser)) {
-                    AatoHairlineDivider(startInset = 14.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aatoPress(pressedScale = 0.99f, haptic = true) {
-                                if (Build.VERSION.SDK_INT >= 33 &&
-                                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
-                                    PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    runCatching {
-                                        ctx.startActivity(
-                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                    }
-                                }
+                        SearchIcon(color = AatoColors.Muted, size = 15.dp)
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (appQuery.isEmpty()) {
+                                Text(
+                                    text = "Search installed apps…",
+                                    style = AatoTypography.bodySmall,
+                                    color = AatoColors.Muted,
+                                )
                             }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AatoPulsingDot(color = AatoColors.Amber, pulsing = false, size = 7.dp)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Allow re-enable notification",
-                                style = AatoTypography.labelLarge.copy(fontSize = 13.sp),
-                                color = AatoColors.Ink,
-                            )
-                            Text(
-                                text = "Notifications are off — enable them so Aato can show a 1-tap shortcut to turn Screen Control back on",
-                                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                                color = AatoColors.SubInk,
+                            BasicTextField(
+                                value = appQuery,
+                                onValueChange = { appQuery = it },
+                                singleLine = true,
+                                textStyle = AatoTypography.bodySmall.copy(color = AatoColors.Ink),
+                                cursorBrush = SolidColor(AatoColors.Primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Text(
-                            text = "Allow",
-                            style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = AatoColors.Primary,
-                        )
+                        if (appQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .aatoPress(pressedScale = 0.88f) { appQuery = "" }
+                                    .padding(2.dp),
+                            ) {
+                                CloseIcon(color = AatoColors.Muted, size = 13.dp)
+                            }
+                        }
                     }
-                }
-            }
-        }
 
-        // Section 5 — PROTECTED APPS
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                BankingSectionLabel("PROTECTED APPS ($protectedAppsCount)")
-                Text(
-                    text = if (showAllApps) "Detected only" else "Browse all",
-                    style = AatoTypography.labelMedium.copy(fontSize = 11.5.sp),
-                    color = AatoColors.Primary,
-                    modifier = Modifier
-                        .aatoPress(pressedScale = 0.94f, haptic = true) { showAllApps = !showAllApps }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .boneSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        background = AatoColors.Surface,
-                        border = AatoColors.SurfaceBorder,
-                    )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .boneSurface(
-                            shape = RoundedCornerShape(12.dp),
-                            background = AatoColors.Canvas,
-                            border = AatoColors.SurfaceBorder,
-                        )
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SearchIcon(color = AatoColors.Muted, size = 15.dp)
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (appQuery.isEmpty()) {
-                            Text(
-                                text = "Search installed apps to protect…",
-                                style = AatoTypography.bodySmall,
-                                color = AatoColors.Muted,
+                    val filtered = remember(installedApps, appQuery, showAllApps, extraPackages, excludedPackages) {
+                        val q = appQuery.trim().lowercase(Locale.ROOT)
+                        installedApps.filter { entry ->
+                            val isProtected = BankingAppMatcher.isProtected(
+                                packageName = entry.packageName,
+                                appLabel = entry.label,
+                                extraProtected = extraPackages,
+                                excluded = excludedPackages,
                             )
-                        }
-                        BasicTextField(
-                            value = appQuery,
-                            onValueChange = { appQuery = it },
-                            singleLine = true,
-                            textStyle = AatoTypography.bodySmall.copy(color = AatoColors.Ink),
-                            cursorBrush = SolidColor(AatoColors.Primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                            if (q.isNotEmpty()) {
+                                entry.label.lowercase(Locale.ROOT).contains(q) ||
+                                    entry.packageName.lowercase(Locale.ROOT).contains(q)
+                            } else if (showAllApps) {
+                                true
+                            } else {
+                                isProtected || entry.builtInMatch
+                            }
+                        }.take(30)
                     }
-                    AnimatedVisibility(
-                        visible = appQuery.isNotEmpty(),
-                        enter = fadeIn(tween(AatoMotion.FAST_MS)),
-                        exit = fadeOut(tween(AatoMotion.FAST_MS)),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .aatoPress(pressedScale = 0.88f) { appQuery = "" }
-                                .padding(2.dp),
-                        ) {
-                            CloseIcon(color = AatoColors.Muted, size = 13.dp)
-                        }
-                    }
-                }
 
-                val filtered = remember(installedApps, appQuery, showAllApps, extraPackages, excludedPackages) {
-                    val q = appQuery.trim().lowercase(Locale.ROOT)
-                    installedApps.filter { entry ->
-                        val isProtected = BankingAppMatcher.isProtected(
-                            packageName = entry.packageName,
-                            appLabel = entry.label,
-                            extraProtected = extraPackages,
-                            excluded = excludedPackages,
-                        )
-                        if (q.isNotEmpty()) {
-                            entry.label.lowercase(Locale.ROOT).contains(q) ||
-                                entry.packageName.lowercase(Locale.ROOT).contains(q)
-                        } else if (showAllApps) {
-                            true
-                        } else {
-                            isProtected || entry.builtInMatch
-                        }
-                    }.take(40)
-                }
-
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = if (appQuery.isBlank()) {
-                            "No banking apps detected automatically. Tap \"Browse all\" or search above to add any app."
-                        } else {
-                            "No installed apps match \"$appQuery\"."
-                        },
-                        style = AatoTypography.bodySmall,
-                        color = AatoColors.SubInk,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    )
-                } else {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         filtered.forEachIndexed { idx, entry ->
                             val isProtected = BankingAppMatcher.isProtected(
@@ -877,23 +1003,18 @@ fun BankingSafetySheet(
                                     }
                                 }
                             }
-                            if (idx > 0) {
-                                AatoHairlineDivider(startInset = 4.dp, endInset = 4.dp)
-                            }
+                            if (idx > 0) AatoHairlineDivider(startInset = 2.dp, endInset = 2.dp)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aatoPress(pressedScale = 0.99f, onClick = toggleEntry)
-                                    .padding(horizontal = 4.dp, vertical = 9.dp),
+                                    .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                                ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = entry.label,
-                                        style = AatoTypography.labelLarge.copy(fontSize = 13.5.sp),
+                                        style = AatoTypography.labelMedium.copy(fontSize = 13.sp),
                                         color = AatoColors.Ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -901,7 +1022,7 @@ fun BankingSafetySheet(
                                     Text(
                                         text = entry.packageName,
                                         style = AatoTypography.bodySmall.copy(
-                                            fontSize = 11.sp,
+                                            fontSize = 10.5.sp,
                                             fontFamily = FontFamily.Monospace,
                                         ),
                                         color = AatoColors.Muted,
@@ -918,36 +1039,104 @@ fun BankingSafetySheet(
             }
         }
 
-        // Compact transparent note covering Quick Settings tile + lockscreen + sideload RASP edge case
-        Column(
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun ModeOptionRow(
+    title: String,
+    subtitle: String,
+    badge: String?,
+    badgePositive: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .aatoPress(pressedScale = 0.99f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Minimal monochrome radio ring
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .boneSurface(
-                    shape = RoundedCornerShape(18.dp),
-                    background = AatoColors.Surface,
-                    border = AatoColors.SurfaceBorder,
-                )
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(top = 2.dp)
+                .size(18.dp)
+                .clip(CircleShape)
+                .border(
+                    width = if (selected) 2.dp else 1.5.dp,
+                    color = if (selected) AatoColors.Primary else AatoColors.Muted,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(AatoColors.Primary),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = AatoTypography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = AatoColors.Ink,
+                )
+                if (badge != null) {
+                    Text(
+                        text = badge,
+                        style = AatoTypography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = if (badgePositive) AatoColors.Emerald else AatoColors.SubInk,
+                    )
+                }
+            }
             Text(
-                text = "Lockscreen & strict RASP note",
-                style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = AatoColors.Ink,
-            )
-            Text(
-                text = buildString {
-                    append("Aato never runs overlays or screen actions on the lockscreen. Add the \"Banking Safe\" tile to Quick Settings for 1-tap hide/resume.")
-                    if (diagReport.aatoSideloaded) {
-                        append(" Note: Aato was sideloaded — if a bank still blocks even when every Preflight check above is green, that bank scans disabled APK manifests across sideloaded packages.")
-                    }
-                },
-                style = AatoTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp, fontFeatureSettings = TABULAR_NUMS),
+                text = subtitle,
+                style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.5.sp),
                 color = AatoColors.SubInk,
             )
         }
+    }
+}
 
-        Spacer(Modifier.height(10.dp))
+@Composable
+private fun CompactInlineToggle(
+    title: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .aatoPress(pressedScale = 0.99f, onClick = onToggle)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = AatoTypography.bodySmall.copy(fontSize = 12.5.sp, color = AatoColors.Ink),
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        AatoToggle(checked = checked, onToggle = onToggle)
     }
 }
 
@@ -959,39 +1148,4 @@ private fun BankingSectionLabel(text: String) {
         color = AatoColors.Muted,
         modifier = Modifier.padding(start = 4.dp),
     )
-}
-
-@Composable
-private fun BankingToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .aatoPress(pressedScale = 0.99f, onClick = onToggle)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = AatoTypography.labelLarge,
-                color = AatoColors.Ink,
-            )
-            Text(
-                text = subtitle,
-                style = AatoTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                color = AatoColors.SubInk,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        AatoToggle(checked = checked, onToggle = onToggle)
-    }
 }

@@ -175,9 +175,9 @@ class MainActivity : ComponentActivity() {
         isForeground = true
         val appCtx = applicationContext
         val prefs = AatoApp.instance.prefs
-        val shouldRestore = !prefs.bankingPausedByUser && !prefs.onDemandControlEnabled
+        val shouldRestore = !prefs.bankingPausedByUser && !prefs.onDemandControlEnabled && !prefs.shizukuControlEnabled
         Thread {
-            if (shouldRestore) {
+            if (!AatoControlManager.syncOnDemandIdleState(appCtx) && shouldRestore) {
                 AatoControlManager.ensureAccessibilityComponentEnabled(appCtx, waitForAms = false)
                 AatoControlManager.ensureNotificationComponentEnabled(appCtx, waitForPm = false)
             }

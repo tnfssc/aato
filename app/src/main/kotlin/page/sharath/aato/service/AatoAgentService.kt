@@ -88,11 +88,12 @@ class AatoAgentService : Service() {
             val app = AatoApp.instance
             val live = app.liveState.value
 
-            // If Screen Control was paused for banking and On-Demand auto-enable isn't active,
-            // queue the prompt instead of failing with an error — flipping Control back on auto-runs it!
+            // If Screen Control was paused for banking and neither Shizuku Zero-A11y nor On-Demand
+            // auto-enable is active, queue the prompt so flipping Control back on auto-runs it!
+            val shizukuReady = ShizukuControlClient.isReady()
             val onDemandReady = app.prefs.onDemandControlEnabled &&
                 AatoControlManager.hasSecureSettingsPermission(context)
-            if (!AatoAccessibilityService.connected.value && !onDemandReady && app.prefs.bankingPausedByUser) {
+            if (!AatoAccessibilityService.connected.value && !shizukuReady && !onDemandReady && app.prefs.bankingPausedByUser) {
                 if (!alreadyAppended) {
                     app.chats.append(
                         targetChatId,

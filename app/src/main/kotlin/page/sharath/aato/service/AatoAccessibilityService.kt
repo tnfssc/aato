@@ -178,6 +178,13 @@ class AatoAccessibilityService : AccessibilityService() {
         if (!activeNow) {
             runCatching { softKeyboardController.setShowMode(SHOW_MODE_AUTO) }
         }
+        // In On-Demand Mode, if Accessibility connected while completely idle (e.g., after a reboot
+        // or accidental manual toggle), immediately tear down & hide so strict UPI/banking apps
+        // like Google Pay India never observe an idle Accessibility Service.
+        if (!activeNow && AatoControlManager.shouldTearDownOnConnect(this)) {
+            AatoControlManager.disableService(this, disableComponent = AatoApp.instance.prefs.deepBankingShieldEnabled)
+            return
+        }
         setAutomationProfileActive(activeNow)
         AatoControlManager.onServiceConnected(this)
         val pending = AatoApp.instance.consumePendingPrompt()
@@ -326,6 +333,9 @@ class AatoAccessibilityService : AccessibilityService() {
     fun onLiveSessionEnded() {
         ui.post {
             if (AatoControlManager.isDeviceLocked(this)) return@post
+            if (!isLiveSessionActive() && AatoControlManager.syncOnDemandIdleState(this)) {
+                return@post
+            }
             evaluateCurrentForeground(forceReevaluate = true)
         }
     }
@@ -419,6 +429,7 @@ class AatoAccessibilityService : AccessibilityService() {
         when (decision.action) {
             BankingGuardPolicy.Action.AUTO_PAUSE -> {
                 if (bankingPauseTriggered.compareAndSet(false, true)) {
+                    setAutomationProfileActive(false)
                     AatoControlManager.cancelLiveBankingPromptNotification(this)
                     AatoControlManager.pauseForBanking(this, reasonAppLabel = label, postNotification = true)
                 }

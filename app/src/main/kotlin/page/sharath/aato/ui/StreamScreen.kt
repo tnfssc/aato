@@ -236,9 +236,12 @@ fun StreamScreen(
     val onDemandReady = remember(prefsVersion) {
         app.prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(ctx)
     }
+    val shizukuReady = remember(prefsVersion) {
+        page.sharath.aato.service.ShizukuControlClient.isReady()
+    }
     val bankingPaused = remember(prefsVersion) { app.prefs.bankingPausedByUser }
     val pausedReasonApp = remember(prefsVersion) { app.prefs.bankingPausedReasonApp }
-    val controlReady = a11yReady || onDemandReady
+    val controlReady = a11yReady || shizukuReady || onDemandReady
 
     var input by remember { mutableStateOf("") }
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
@@ -257,6 +260,24 @@ fun StreamScreen(
     fun launchSkydiveLiveOverApps() {
         val svc = AatoAccessibilityService.instance
         if (svc == null) {
+            if (onDemandReady) {
+                AatoHaptics.confirm(view)
+                (ctx as? android.app.Activity)?.moveTaskToBack(true)
+                scope.launch(Dispatchers.IO) {
+                    val connected = AatoControlManager.ensureConnectedForRun(ctx)
+                    withContext(Dispatchers.Main) {
+                        if (connected != null) {
+                            connected.overlay.openSkydiveBar(
+                                startVoice = true,
+                                focusInlineType = false,
+                            )
+                        } else {
+                            voiceError = "Could not bind Screen Control"
+                        }
+                    }
+                }
+                return
+            }
             AatoControlManager.openAccessibilitySettingsForAato(ctx)
             return
         }

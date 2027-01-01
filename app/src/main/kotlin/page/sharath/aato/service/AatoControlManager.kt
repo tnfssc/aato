@@ -56,6 +56,9 @@ object AatoControlManager {
 
     private val lock = Any()
 
+    @Volatile
+    private var onDemandConnectGraceUntilMs: Long = 0L
+
     fun a11yComponent(ctx: Context): ComponentName =
         ComponentName(ctx.packageName, AatoAccessibilityService::class.java.name)
 
@@ -73,6 +76,30 @@ object AatoControlManager {
 
     fun adbGrantCommand(ctx: Context): String =
         "adb shell pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS"
+
+    fun isGPayIndiaInstalled(ctx: Context): Boolean = runCatching {
+        ctx.packageManager.getPackageInfo(BankingAppMatcher.GPAY_INDIA_PACKAGE, 0)
+        true
+    }.getOrDefault(false)
+
+    fun installedStrictUpiApps(ctx: Context): List<Pair<String, String>> {
+        val pm = ctx.packageManager
+        return BankingAppMatcher.STRICT_UPI_LATCH_PACKAGES.mapNotNull { pkg ->
+            runCatching {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                val label = pm.getApplicationLabel(ai).toString().trim().ifBlank { pkg }
+                pkg to label
+            }.getOrNull()
+        }
+    }
+
+    fun isStrictLatchApp(ctx: Context, packageName: String): Boolean {
+        if (packageName.isBlank() || packageName == ctx.packageName) return false
+        return BankingAppMatcher.isStrictLatchApp(
+            packageName = packageName,
+            excluded = AatoApp.instance.prefs.bankingExcludedPackages,
+        )
+    }
 
     fun isAccessibilityComponentEnabled(ctx: Context): Boolean {
         val state = runCatching {
@@ -345,7 +372,10 @@ object AatoControlManager {
         ctx: Context,
         disableComponent: Boolean = AatoApp.instance.prefs.deepBankingShieldEnabled,
     ): Boolean = synchronized(lock) {
-        AatoAccessibilityService.instance?.overlay?.hideAll()
+        AatoAccessibilityService.instance?.let { svc ->
+            runCatching { svc.overlay.hideAll() }
+            runCatching { svc.setAutomationProfileActive(false) }
+        }
         var disabled = false
         if (hasSecureSettingsPermission(ctx)) {
             disabled = runCatching {
@@ -367,12 +397,11 @@ object AatoControlManager {
                 Log.w(TAG, "Failed to disable accessibility service via WRITE_SECURE_SETTINGS", err)
             }.getOrDefault(false)
         }
-        if (!disabled) {
-            val svc = AatoAccessibilityService.instance
-            if (svc != null) {
-                runCatching { svc.disableSelf() }
-                disabled = true
-            }
+        // Always also invoke disableSelf() when bound so AMS tears down the binder synchronously
+        // rather than waiting for an asynchronous Settings.Secure observer pass.
+        AatoAccessibilityService.instance?.let { svc ->
+            runCatching { svc.disableSelf() }
+            disabled = true
         }
         if (disableComponent) {
             disableAccessibilityComponent(ctx)
@@ -458,6 +487,7 @@ object AatoControlManager {
         if (!prefs.onDemandControlEnabled || !hasPerm) {
             return null
         }
+        onDemandConnectGraceUntilMs = System.currentTimeMillis() + timeoutMs.coerceIn(500L, 8_000L) + 2_500L
         if (!enableServiceViaSecureSettings(ctx)) return null
         val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(500L, 8_000L)
         var retried = false
@@ -478,6 +508,66 @@ object AatoControlManager {
     }
 
     /**
+     * Auto-enables On-Demand Mode as soon as `WRITE_SECURE_SETTINGS` is detected (unless the user
+     * explicitly opted out) and tears down & hides idle Accessibility immediately so apps like
+     * Google Pay India never observe an active Accessibility Service while idle (including after
+     * reboots or manual Settings toggles).
+     */
+    fun syncOnDemandIdleState(ctx: Context): Boolean {
+        val appCtx = ctx.applicationContext
+        val prefs = AatoApp.instance.prefs
+        // Zero-Accessibility Shizuku Mode keeps AatoAccessibilityService permanently disabled & hidden.
+        if (prefs.shizukuControlEnabled) {
+            val needsHide = AatoAccessibilityService.connected.value ||
+                isServiceEnabledInSettings(appCtx) ||
+                isAccessibilityComponentEnabled(appCtx)
+            if (needsHide) {
+                disableService(appCtx, disableComponent = true)
+                return true
+            }
+            return false
+        }
+        val hasPerm = hasSecureSettingsPermission(appCtx)
+        if (!hasPerm) return false
+        if (!prefs.onDemandExplicitlyConfigured && !prefs.onDemandControlEnabled) {
+            prefs.onDemandControlEnabled = true
+        }
+        if (!prefs.onDemandControlEnabled) return false
+        if (!isIdleForOnDemandTeardown()) return false
+
+        val needsTeardown = AatoAccessibilityService.connected.value ||
+            isServiceEnabledInSettings(appCtx) ||
+            (prefs.deepBankingShieldEnabled && isAccessibilityComponentEnabled(appCtx))
+        if (needsTeardown) {
+            disableService(appCtx, disableComponent = prefs.deepBankingShieldEnabled)
+            return true
+        }
+        return false
+    }
+
+    fun shouldTearDownOnConnect(ctx: Context): Boolean {
+        val appCtx = ctx.applicationContext
+        val prefs = AatoApp.instance.prefs
+        if (prefs.shizukuControlEnabled) return true
+        if (!hasSecureSettingsPermission(appCtx)) return false
+        if (!prefs.onDemandExplicitlyConfigured && !prefs.onDemandControlEnabled) {
+            prefs.onDemandControlEnabled = true
+        }
+        if (!prefs.onDemandControlEnabled) return false
+        return isIdleForOnDemandTeardown()
+    }
+
+    private fun isIdleForOnDemandTeardown(): Boolean {
+        val app = AatoApp.instance
+        if (app.liveState.value.running) return false
+        if (AatoMcpService.state.value.running) return false
+        if (app.pendingPrompt.value != null) return false
+        if (System.currentTimeMillis() < onDemandConnectGraceUntilMs) return false
+        if (AatoAccessibilityService.instance?.isLiveSessionActive() == true) return false
+        return true
+    }
+
+    /**
      * Called when an agent run or MCP session ends, stops, times out, or pauses for user takeover.
      * Always drops high-risk runtime flags (`FLAG_REQUEST_FILTER_KEY_EVENTS`, etc.) when idle,
      * and tears down Accessibility (plus its PackageManager component when Deep Shield is on)
@@ -487,10 +577,17 @@ object AatoControlManager {
         val agentRunning = AatoApp.instance.liveState.value.running
         val mcpRunning = AatoMcpService.state.value.running
         if (agentRunning || mcpRunning) return
+        onDemandConnectGraceUntilMs = 0L
+
+        // In Zero-Accessibility Shizuku Mode, immediately disconnect UiAutomation so
+        // Settings.Secure.ACCESSIBILITY_ENABLED returns to 0 while idle.
+        ShizukuControlClient.disconnectAutomationIfConnected()
 
         AatoAccessibilityService.instance?.setAutomationProfileActive(false)
         val prefs = AatoApp.instance.prefs
-        if (prefs.onDemandControlEnabled && hasSecureSettingsPermission(ctx)) {
+        if (prefs.shizukuControlEnabled) {
+            disableService(ctx, disableComponent = true)
+        } else if (prefs.onDemandControlEnabled && hasSecureSettingsPermission(ctx)) {
             disableService(ctx, disableComponent = prefs.deepBankingShieldEnabled)
         } else {
             AatoAccessibilityService.instance?.onLiveSessionEnded()
@@ -534,18 +631,29 @@ object AatoControlManager {
      */
     fun resumeControl(ctx: Context): Boolean {
         val appCtx = ctx.applicationContext
-        ensureAccessibilityComponentEnabled(appCtx, waitForAms = true)
+        val prefs = AatoApp.instance.prefs
         resumeNotificationListener(appCtx)
         if (hasSecureSettingsPermission(appCtx)) {
+            if (prefs.onDemandControlEnabled) {
+                // Keep Accessibility off & hidden while idle — On-Demand Mode binds automatically on the next task.
+                prefs.bankingPausedByUser = false
+                prefs.bankingPausedReasonApp = ""
+                cancelPausedNotification(appCtx)
+                disableService(appCtx, disableComponent = prefs.deepBankingShieldEnabled)
+                requestTileRefresh(appCtx)
+                return true
+            }
+            ensureAccessibilityComponentEnabled(appCtx, waitForAms = true)
             val ok = enableServiceViaSecureSettings(appCtx)
             if (ok) {
-                AatoApp.instance.prefs.bankingPausedByUser = false
-                AatoApp.instance.prefs.bankingPausedReasonApp = ""
+                prefs.bankingPausedByUser = false
+                prefs.bankingPausedReasonApp = ""
                 cancelPausedNotification(appCtx)
             }
             requestTileRefresh(appCtx)
             return ok
         }
+        ensureAccessibilityComponentEnabled(appCtx, waitForAms = true)
         // Keep bankingPausedByUser = true and keep the paused notification visible until
         // onServiceConnected() confirms the user actually toggled Aato Control back on.
         openAccessibilitySettingsForAato(ctx, waitForAms = false)

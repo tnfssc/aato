@@ -194,9 +194,13 @@ fun SettingsSheet(
     val notifsPrefEnabled = remember(prefsVersion) { app.prefs.notificationsEnabled }
     val updateChannel = remember(prefsVersion) { app.prefs.updateChannel }
     val onDemandControl = remember(prefsVersion) { app.prefs.onDemandControlEnabled }
+    val shizukuControl = remember(prefsVersion) { app.prefs.shizukuControlEnabled }
     val hideOrbBanking = remember(prefsVersion) { app.prefs.hideOverlayInBankingApps }
     val autoPauseBanking = remember(prefsVersion) { app.prefs.autoPauseForBankingApps }
     val bankingPausedByUser = remember(prefsVersion) { app.prefs.bankingPausedByUser }
+    var shizukuReady by remember(prefsVersion) {
+        mutableStateOf(page.sharath.aato.service.ShizukuControlClient.isReady())
+    }
     val asrEngine = remember(prefsVersion) { app.prefs.asrEngine }
     val asrLocalModelId = remember(prefsVersion) { app.prefs.asrLocalModelId }
     val localAsrCatalogVer by app.localAsrModels.catalogVersion.collectAsState()
@@ -249,6 +253,7 @@ fun SettingsSheet(
                 smsGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) ==
                     PackageManager.PERMISSION_GRANTED
                 hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                shizukuReady = page.sharath.aato.service.ShizukuControlClient.isReady()
                 notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
                 isDefaultAssistant = AatoAssistService.isDefaultAssistant(ctx)
                 val pending = updateState
@@ -326,17 +331,23 @@ fun SettingsSheet(
             ) {
                 val onDemandReady = onDemandControl && hasSecureSettings
                 val controlStatus = when {
+                    shizukuReady -> "Shizuku"
+                    shizukuControl -> "Start Shizuku"
                     a11yConnected -> "Active"
-                    onDemandReady -> "On-demand"
+                    onDemandReady -> "Auto-off"
                     bankingPausedByUser -> "Paused"
                     else -> "Off"
                 }
                 ConnectorTile(
                     title = "Screen Control",
                     status = controlStatus,
-                    active = a11yConnected || onDemandReady,
+                    active = shizukuReady || a11yConnected || onDemandReady,
                     onClick = {
-                        AatoControlManager.openAccessibilitySettingsForAato(ctx)
+                        if (app.prefs.shizukuControlEnabled) {
+                            onOpenBanking()
+                        } else {
+                            AatoControlManager.openAccessibilitySettingsForAato(ctx)
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -954,16 +965,17 @@ fun SettingsSheet(
                 )
                 AatoHairlineDivider(startInset = 50.dp)
                 SystemActionRow(
-                    title = "Banking compatibility",
+                    title = "Control & Banking",
                     subtitle = when {
-                        onDemandControl && hasSecureSettings -> "On-demand control · Banking safe while idle"
-                        !a11yConnected && bankingPausedByUser -> "Screen Control paused · Banking safe"
-                        autoPauseBanking -> "Auto-pause & hide orb for banking apps"
-                        hideOrbBanking -> "Auto-hide orb · tap to pause or enable on-demand"
-                        else -> "Pause control or configure banking app handling"
+                        app.prefs.shizukuControlEnabled && shizukuReady -> "No Accessibility (Shizuku) · Safe for GPay & banks"
+                        app.prefs.shizukuControlEnabled -> "No Accessibility · Start Shizuku to run tasks"
+                        onDemandControl && hasSecureSettings -> "Auto-off when idle · Safe between tasks"
+                        !a11yConnected && bankingPausedByUser -> "Paused for banking"
+                        autoPauseBanking -> "Standard · Auto-pauses on banking apps"
+                        else -> "Switch control mode or pause for banking"
                     },
                     badge = when {
-                        (onDemandControl && hasSecureSettings) || !a11yConnected -> "Safe"
+                        shizukuReady || (onDemandControl && hasSecureSettings) || !a11yConnected -> "Safe"
                         autoPauseBanking -> "Auto"
                         else -> null
                     },
@@ -971,7 +983,7 @@ fun SettingsSheet(
                     modifier = Modifier.testTag("aato_settings_banking"),
                     icon = {
                         ShieldIcon(
-                            color = if ((onDemandControl && hasSecureSettings) || !a11yConnected) AatoColors.Emerald else AatoColors.SubInk,
+                            color = if (shizukuReady || (onDemandControl && hasSecureSettings) || !a11yConnected) AatoColors.Emerald else AatoColors.SubInk,
                             size = 16.dp,
                         )
                     },

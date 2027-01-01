@@ -23,6 +23,7 @@ import page.sharath.aato.core.SurfaceDriver
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
+import page.sharath.aato.service.ShizukuControlClient
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -45,6 +46,8 @@ class AndroidSurfaceDriver(
     @Volatile
     var cancelled: Boolean = false
 
+    private fun useShizuku(): Boolean = ShizukuControlClient.isEnabledInPrefs()
+
     private fun requireA11y(): AatoAccessibilityService {
         if (AatoControlManager.isDeviceLocked(context)) {
             throw IllegalStateException("Device is locked — Aato does not operate on the lockscreen.")
@@ -59,15 +62,23 @@ class AndroidSurfaceDriver(
             )
     }
 
-    override fun getState(): SurfaceDriver.SurfaceState =
-        AatoAccessibilityService.instance?.getCurrentState()
+    override fun getState(): SurfaceDriver.SurfaceState {
+        if (useShizuku()) return ShizukuControlClient.getState(context)
+        return AatoAccessibilityService.instance?.getCurrentState()
             ?: SurfaceDriver.SurfaceState("unknown", "", "", 0, context.resources.displayMetrics.widthPixels, context.resources.displayMetrics.heightPixels, false)
+    }
 
-    override fun snapshot(includeAll: Boolean): SurfaceDriver.Snapshot =
-        requireA11y().captureSnapshot(app.policy, includeAll)
+    override fun snapshot(includeAll: Boolean): SurfaceDriver.Snapshot {
+        if (useShizuku()) return ShizukuControlClient.snapshot(context, includeAll)
+        return requireA11y().captureSnapshot(app.policy, includeAll)
+    }
 
-    override fun screenshot(maxWidth: Int, quality: Int): SurfaceDriver.ScreenshotData =
-        requireA11y().captureScreenshot(app.policy, File(context.filesDir, "memory/scratch"), maxWidth, quality) { cancelled }
+    override fun screenshot(maxWidth: Int, quality: Int): SurfaceDriver.ScreenshotData {
+        if (useShizuku()) {
+            return ShizukuControlClient.screenshot(context, File(context.filesDir, "memory/scratch"), maxWidth, quality)
+        }
+        return requireA11y().captureScreenshot(app.policy, File(context.filesDir, "memory/scratch"), maxWidth, quality) { cancelled }
+    }
 
     override fun zoomScreenshot(
         x1: Int,
@@ -76,8 +87,20 @@ class AndroidSurfaceDriver(
         y2: Int,
         maxWidth: Int,
         quality: Int,
-    ): SurfaceDriver.ScreenshotData =
-        requireA11y().captureZoomScreenshot(
+    ): SurfaceDriver.ScreenshotData {
+        if (useShizuku()) {
+            return ShizukuControlClient.zoomScreenshot(
+                context,
+                File(context.filesDir, "memory/scratch"),
+                x1,
+                y1,
+                x2,
+                y2,
+                maxWidth,
+                quality,
+            )
+        }
+        return requireA11y().captureZoomScreenshot(
             policy = app.policy,
             scratchDir = File(context.filesDir, "memory/scratch"),
             x1 = x1,
@@ -88,44 +111,63 @@ class AndroidSurfaceDriver(
             quality = quality,
             isCancelled = { cancelled },
         )
+    }
 
     override fun tapRef(ref: String, longPress: Boolean): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
+        if (useShizuku()) return ShizukuControlClient.requireService(context).tapRef(ref, longPress, approved)
         return requireA11y().tapRef(ref, app.policy, longPress, approved) { cancelled }
     }
 
     override fun clickRef(ref: String): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
+        if (useShizuku()) return ShizukuControlClient.requireService(context).clickRef(ref, approved)
         return requireA11y().clickRef(ref, app.policy, approved) { cancelled }
     }
 
-    override fun tapPoint(x: Int, y: Int, longPress: Boolean): String =
-        requireA11y().tapPoint(x, y, app.policy, longPress) { cancelled }
+    override fun tapPoint(x: Int, y: Int, longPress: Boolean): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).tapPoint(x, y, longPress)
+        return requireA11y().tapPoint(x, y, app.policy, longPress) { cancelled }
+    }
 
-    override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String =
-        requireA11y().typeInto(ref, text, clear, submit, app.policy) { cancelled }
+    override fun typeInto(ref: String, text: String, clear: Boolean, submit: Boolean): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).typeInto(ref, text, clear, submit)
+        return requireA11y().typeInto(ref, text, clear, submit, app.policy) { cancelled }
+    }
 
-    override fun swipe(direction: String, distanceRatio: Float, durationMs: Long): String =
-        requireA11y().swipeSmart(direction, durationMs, app.policy, isCancelled = { cancelled })
+    override fun swipe(direction: String, distanceRatio: Float, durationMs: Long): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).swipe(direction, distanceRatio, durationMs, null)
+        return requireA11y().swipeSmart(direction, durationMs, app.policy, isCancelled = { cancelled })
+    }
 
-    override fun swipeRef(ref: String, direction: String, durationMs: Long): String =
-        requireA11y().swipeSmart(direction, durationMs, app.policy, targetRef = ref, isCancelled = { cancelled })
+    override fun swipeRef(ref: String, direction: String, durationMs: Long): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).swipe(direction, 0.55f, durationMs, ref)
+        return requireA11y().swipeSmart(direction, durationMs, app.policy, targetRef = ref, isCancelled = { cancelled })
+    }
 
-    override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String =
-        requireA11y().swipeCoords(x1, y1, x2, y2, durationMs, app.policy) { cancelled }
+    override fun swipeCoords(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).swipeCoords(x1, y1, x2, y2, durationMs)
+        return requireA11y().swipeCoords(x1, y1, x2, y2, durationMs, app.policy) { cancelled }
+    }
 
-    override fun pressKey(key: String): String = requireA11y().pressKey(key) { cancelled }
+    override fun pressKey(key: String): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).pressKey(key)
+        return requireA11y().pressKey(key) { cancelled }
+    }
 
     override fun tapText(query: String, exact: Boolean, scroll: Boolean): String {
         val approved = approvedForNextAction
         approvedForNextAction = false
+        if (useShizuku()) return ShizukuControlClient.requireService(context).tapText(query, exact, scroll, approved)
         return requireA11y().tapText(query, exact, scroll, app.policy, approved) { cancelled }
     }
 
-    override fun scrollToText(query: String, direction: String, maxSwipes: Int, ref: String?): String =
-        requireA11y().scrollToText(query, direction, maxSwipes, app.policy, targetRef = ref) { cancelled }
+    override fun scrollToText(query: String, direction: String, maxSwipes: Int, ref: String?): String {
+        if (useShizuku()) return ShizukuControlClient.requireService(context).scrollToText(query, direction, maxSwipes, ref)
+        return requireA11y().scrollToText(query, direction, maxSwipes, app.policy, targetRef = ref) { cancelled }
+    }
 
     override fun readClipboard(): String {
         val result = AtomicReference("")
@@ -368,6 +410,14 @@ class AndroidSurfaceDriver(
             return "Could not open $resolvedPkg: $launchErr"
         }
 
+        if (useShizuku()) {
+            val lr = ShizukuControlClient.waitForAppLaunch(context, resolvedPkg)
+            return when {
+                lr == null -> "Opened $resolvedPkg"
+                lr.ready -> "Opened $resolvedPkg (ready in ${lr.elapsedMs}ms)"
+                else -> "Opened $resolvedPkg (${lr.stage} in ${lr.elapsedMs}ms)"
+            }
+        }
         val svc = AatoAccessibilityService.instance
         if (svc == null || AatoControlManager.isDeviceLocked(context)) {
             return "Opened $resolvedPkg"
@@ -412,8 +462,13 @@ class AndroidSurfaceDriver(
                 return "App matched: ${st.packageName}"
             }
             if (!text.isNullOrBlank()) {
-                // Scan accessibility windows directly WITHOUT suspending overlay (eliminates overlay strobe)
-                if (AatoAccessibilityService.instance?.peekWindowsForText(text) == true) {
+                val matched = if (useShizuku()) {
+                    runCatching { ShizukuControlClient.ensureService(context, 1_500L)?.peekWindowsForText(text) == true }
+                        .getOrDefault(false)
+                } else {
+                    AatoAccessibilityService.instance?.peekWindowsForText(text) == true
+                }
+                if (matched) {
                     return "Text matched: \"$text\""
                 }
             }
@@ -422,13 +477,39 @@ class AndroidSurfaceDriver(
         return if (cancelled) "Wait cancelled" else "Wait timed out"
     }
 
-    override fun peekStructuralDigest(): String? =
-        AatoAccessibilityService.instance?.peekStructuralDigest()
+    override fun peekStructuralDigest(): String? {
+        if (useShizuku()) {
+            return runCatching { ShizukuControlClient.ensureService(context, 1_500L)?.peekStructuralDigest() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }
+        return AatoAccessibilityService.instance?.peekStructuralDigest()
+    }
 
-    override fun peekWindowGuardState(): MidChainGuard.WindowGuardState? =
-        AatoAccessibilityService.instance?.peekWindowGuardState()
+    override fun peekWindowGuardState(): MidChainGuard.WindowGuardState? {
+        if (useShizuku()) return ShizukuControlClient.peekWindowGuardState(context)
+        return AatoAccessibilityService.instance?.peekWindowGuardState()
+    }
 
     override fun waitForUiSettle(actionKind: String, beforeDigest: String?): String {
+        if (useShizuku()) {
+            val budget = StructuralUiSettle.budgetForAction(actionKind)
+            val deadline = System.currentTimeMillis() + budget.maxWaitMs.coerceAtMost(900L)
+            var last = beforeDigest.orEmpty()
+            var stableCount = 0
+            while (!cancelled && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100L)
+                val cur = peekStructuralDigest().orEmpty()
+                if (cur.isNotEmpty() && cur == last && cur != beforeDigest) {
+                    stableCount++
+                    if (stableCount >= 2) break
+                } else {
+                    stableCount = 0
+                    last = cur
+                }
+            }
+            return if (cancelled) "Settle cancelled" else "Settled(shizuku)"
+        }
         val svc = AatoAccessibilityService.instance ?: return waitFor(ms = 320L)
         val budget = StructuralUiSettle.budgetForAction(actionKind)
         val res = StructuralUiSettle.waitUntilSettledObserved(

@@ -86,6 +86,7 @@ import page.sharath.aato.core.ProviderClient
 import page.sharath.aato.service.AatoAccessibilityService
 import page.sharath.aato.service.AatoControlManager
 import page.sharath.aato.service.AatoNotificationListener
+import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
 import page.sharath.aato.ui.theme.AatoShapes
 import page.sharath.aato.ui.theme.AatoTypography
@@ -135,11 +136,23 @@ fun OnboardingScreen(
         mutableStateOf(AatoControlManager.syncNotificationListenerBinding(ctx))
     }
     val notifListenerReady = notifListenerConnected || notifAccessGranted
+    var hasSecureSettings by remember { mutableStateOf(AatoControlManager.hasSecureSettingsPermission(ctx)) }
+    val shizukuZeroReady = remember(prefsVersion) {
+        page.sharath.aato.service.ShizukuControlClient.isReady()
+    }
+    val onDemandReady = remember(prefsVersion, hasSecureSettings) {
+        app.prefs.onDemandControlEnabled && hasSecureSettings
+    }
+    val controlReady = a11yReady || shizukuZeroReady || onDemandReady
+    val gpayInstalled = remember { AatoControlManager.isGPayIndiaInstalled(ctx) }
+    var shizukuStatus by remember { mutableStateOf(ShizukuGrantHelper.status(ctx)) }
+    var shizukuBusy by remember { mutableStateOf(false) }
+    var shizukuFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     val selectedProvider = remember(prefsVersion) { app.prefs.provider }
     val hasKey = remember(prefsVersion) { app.prefs.getApiKey(selectedProvider).isNotBlank() }
 
-    var step by remember(isReplay) { mutableIntStateOf(if (isReplay) 0 else if (hasKey && !a11yReady) 1 else 0) }
+    var step by remember(isReplay) { mutableIntStateOf(if (isReplay) 0 else if (hasKey && !controlReady) 1 else 0) }
     var verifying by remember { mutableStateOf(false) }
 
     var permRefreshTick by remember { mutableIntStateOf(0) }
@@ -147,6 +160,8 @@ fun OnboardingScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permRefreshTick++
+                hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                shizukuStatus = ShizukuGrantHelper.status(ctx)
                 notifAccessGranted = AatoControlManager.syncNotificationListenerBinding(ctx)
             }
         }
@@ -319,7 +334,31 @@ fun OnboardingScreen(
             } else {
                 HandsAndLaunchStep(
                     isReplay = isReplay,
-                    a11yReady = a11yReady,
+                    a11yReady = controlReady,
+                    onDemandReady = shizukuZeroReady || onDemandReady,
+                    gpayInstalled = gpayInstalled,
+                    shizukuStatus = shizukuStatus,
+                    shizukuBusy = shizukuBusy,
+                    shizukuFeedback = shizukuFeedback,
+                    onShizukuOnDemand = {
+                        shizukuStatus = ShizukuGrantHelper.status(ctx)
+                        if (shizukuStatus == ShizukuGrantHelper.Status.READY) {
+                            shizukuBusy = true
+                            shizukuFeedback = null
+                            ShizukuGrantHelper.enableZeroAccessibilityMode(ctx) { ok, msg ->
+                                shizukuBusy = false
+                                shizukuFeedback = ok to msg
+                                hasSecureSettings = AatoControlManager.hasSecureSettingsPermission(ctx)
+                                if (ok) AatoHaptics.confirm(view) else AatoHaptics.reject(view)
+                            }
+                        } else {
+                            ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                                ?.let { ctx.startActivity(it) }
+                                ?: run {
+                                    shizukuFeedback = false to "Install & start Shizuku, or open Banking compatibility in Settings."
+                                }
+                        }
+                    },
                     notifListenerReady = notifListenerReady,
                     notificationsEnabled = app.prefs.notificationsEnabled,
                     calAndContactsGranted = calAndContactsGranted,
@@ -670,6 +709,12 @@ private fun ConnectModelStep(
 private fun HandsAndLaunchStep(
     isReplay: Boolean,
     a11yReady: Boolean,
+    onDemandReady: Boolean,
+    gpayInstalled: Boolean,
+    shizukuStatus: ShizukuGrantHelper.Status,
+    shizukuBusy: Boolean,
+    shizukuFeedback: Pair<Boolean, String>?,
+    onShizukuOnDemand: () -> Unit,
     notifListenerReady: Boolean,
     notificationsEnabled: Boolean,
     calAndContactsGranted: Boolean,
@@ -743,7 +788,13 @@ private fun HandsAndLaunchStep(
                             color = AatoColors.Ink,
                         )
                         Text(
-                            text = if (a11yReady) "Active · Volume Down kills anytime" else "Required to navigate apps",
+                            text = if (onDemandReady) {
+                                "On-Demand · Off & hidden while idle (GPay/banking safe)"
+                            } else if (a11yReady) {
+                                "Active · Volume Down kills anytime"
+                            } else {
+                                "Required to navigate apps"
+                            },
                             style = AatoTypography.bodySmall,
                             color = if (a11yReady) AatoColors.Emerald else AatoColors.SubInk,
                         )
@@ -762,45 +813,83 @@ private fun HandsAndLaunchStep(
                 }
 
                 if (!a11yReady) {
-                    AatoPrimaryButton(
-                        onClick = onOpenAccessibility,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 48.dp,
-                    ) {
-                        Text(
-                            text = "Open Accessibility Settings",
-                            style = AatoTypography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Text(
-                        text = if (showRestrictedHelp) "Hide sideload help" else "Grayed out on Android 15+? Allow restricted settings",
-                        style = AatoTypography.labelMedium,
-                        color = AatoColors.SubInk,
-                        modifier = Modifier
-                            .clip(AatoShapes.ExtraSmall)
-                            .clickable { showRestrictedHelp = !showRestrictedHelp }
-                            .padding(vertical = 4.dp),
-                    )
-                    AnimatedVisibility(visible = showRestrictedHelp) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .boneSurface(shape = AatoShapes.Small, background = AatoColors.SurfaceRaised)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                    if (gpayInstalled && shizukuStatus == ShizukuGrantHelper.Status.READY) {
+                        AatoPrimaryButton(
+                            onClick = onShizukuOnDemand,
+                            enabled = !shizukuBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 48.dp,
                         ) {
                             Text(
-                                text = "Open App Info → tap ⋮ (top right) → Allow restricted settings, then return to Accessibility.",
+                                text = if (shizukuBusy) "Connecting Shizuku…" else "Connect via Shizuku (GPay safe)",
+                                style = AatoTypography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Or use Accessibility Settings instead",
+                            style = AatoTypography.labelMedium,
+                            color = AatoColors.SubInk,
+                            modifier = Modifier
+                                .clip(AatoShapes.ExtraSmall)
+                                .clickable { onOpenAccessibility() }
+                                .padding(vertical = 4.dp),
+                        )
+                        shizukuFeedback?.let { (ok, msg) ->
+                            Text(
+                                text = msg,
+                                style = AatoTypography.bodySmall,
+                                color = if (ok) AatoColors.Emerald else AatoColors.Amber,
+                            )
+                        }
+                    } else {
+                        AatoPrimaryButton(
+                            onClick = onOpenAccessibility,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 48.dp,
+                        ) {
+                            Text(
+                                text = "Open Accessibility Settings",
+                                style = AatoTypography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (gpayInstalled) {
+                            Text(
+                                text = "Use Google Pay? Set up No Accessibility (Shizuku) in Settings → Control & Banking.",
                                 style = AatoTypography.bodySmall,
                                 color = AatoColors.SubInk,
                             )
-                            AatoTonalButton(
-                                onClick = onOpenAppInfo,
-                                height = 40.dp,
-                                containerColor = AatoColors.Surface,
+                        }
+                        Text(
+                            text = if (showRestrictedHelp) "Hide sideload help" else "Grayed out on Android 15+? Allow restricted settings",
+                            style = AatoTypography.labelMedium,
+                            color = AatoColors.SubInk,
+                            modifier = Modifier
+                                .clip(AatoShapes.ExtraSmall)
+                                .clickable { showRestrictedHelp = !showRestrictedHelp }
+                                .padding(vertical = 4.dp),
+                        )
+                        AnimatedVisibility(visible = showRestrictedHelp) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .boneSurface(shape = AatoShapes.Small, background = AatoColors.SurfaceRaised)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Open App Info", style = AatoTypography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Open App Info → tap ⋮ (top right) → Allow restricted settings, then return to Accessibility.",
+                                    style = AatoTypography.bodySmall,
+                                    color = AatoColors.SubInk,
+                                )
+                                AatoTonalButton(
+                                    onClick = onOpenAppInfo,
+                                    height = 40.dp,
+                                    containerColor = AatoColors.Surface,
+                                ) {
+                                    Text("Open App Info", style = AatoTypography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }

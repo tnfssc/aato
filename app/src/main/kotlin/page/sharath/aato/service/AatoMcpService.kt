@@ -611,6 +611,10 @@ class AatoMcpService : Service() {
 
     private fun createMcpBackend(): McpBackend = object : McpBackend {
         override fun surfaceDriver(): SurfaceDriver? {
+            if (ShizukuControlClient.isEnabledInPrefs()) {
+                if (ShizukuControlClient.ensureService(this@AatoMcpService) == null) return null
+                return driver
+            }
             if (AatoControlManager.ensureConnectedForRun(this@AatoMcpService) == null) return null
             return driver
         }

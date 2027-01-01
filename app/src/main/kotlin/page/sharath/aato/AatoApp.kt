@@ -113,6 +113,9 @@ class AatoApp : Application() {
         }
         runCatching { RoutineScheduler.sync(this) }
         runCatching { AatoControlManager.syncNotificationListenerBinding(this) }
+        Thread {
+            runCatching { AatoControlManager.syncOnDemandIdleState(this) }
+        }.start()
     }
 
     companion object {

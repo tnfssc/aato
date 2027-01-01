@@ -178,13 +178,26 @@ class AatoPrefs(context: Context) {
 
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean("onboarding_completed", false) ||
-            (getApiKey().isNotBlank() && (AatoAccessibilityService.connected.value || onDemandControlEnabled || bankingPausedByUser))
+            (getApiKey().isNotBlank() && (AatoAccessibilityService.connected.value || onDemandControlEnabled || shizukuControlEnabled || bankingPausedByUser))
         set(v) {
             prefs.edit().putBoolean("onboarding_completed", v).apply()
             bump()
         }
 
     // Banking & App Compatibility settings
+    /**
+     * Tier 2 Zero-Accessibility Mode: controls the device via a Shizuku UserService (`UiAutomation`
+     * running as UID 2000 `shell`), keeping `AatoAccessibilityService` permanently disabled and
+     * hidden in `PackageManager` so strict apps like Google Pay India (v356+) never observe an
+     * enabled Accessibility Service or trip their reboot latch.
+     */
+    var shizukuControlEnabled: Boolean
+        get() = prefs.getBoolean("banking_shizuku_control", false)
+        set(v) {
+            prefs.edit().putBoolean("banking_shizuku_control", v).apply()
+            bump()
+        }
+
     var onDemandControlEnabled: Boolean
         get() = prefs.getBoolean("banking_on_demand_control", false)
         set(v) {

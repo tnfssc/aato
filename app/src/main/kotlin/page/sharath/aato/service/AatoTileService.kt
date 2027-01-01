@@ -20,12 +20,14 @@ class AatoTileService : TileService() {
         val live = AatoApp.instance.liveState.value
         val needsYou = AatoApp.instance.chats.chats.value.any { it.pendingAsk }
         val prefs = AatoApp.instance.prefs
+        val shizukuReady = ShizukuControlClient.isReady()
         val onDemandReady = prefs.onDemandControlEnabled && AatoControlManager.hasSecureSettingsPermission(this)
         qsTile?.apply {
-            state = if (connected || onDemandReady) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            state = if (connected || shizukuReady || onDemandReady) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             subtitle = when {
                 live.running -> "Working…"
                 needsYou -> "Needs you"
+                shizukuReady -> "Zero-A11y"
                 connected -> "Ready"
                 onDemandReady -> "On-demand"
                 prefs.bankingPausedByUser -> "Paused"
