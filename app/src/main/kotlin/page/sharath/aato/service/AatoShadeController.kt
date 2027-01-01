@@ -70,7 +70,7 @@ object AatoShadeController {
         val app = AatoApp.instance
         val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
 
-        if (!app.prefs.shadeDockEnabled || app.liveState.value.running) {
+        if (!app.prefs.shadeDockEnabled || app.liveState.value.running || AatoLiveVoiceService.isActive) {
             runCatching { nm.cancel(NOTIF_SHADE_DOCK_ID) }
             return
         }
@@ -136,15 +136,29 @@ object AatoShadeController {
                     .build(),
             )
 
-            val voicePi = PendingIntent.getActivity(
+            val hasMic = ContextCompat.checkSelfPermission(
                 appCtx,
-                REQ_SHADE_VOICE,
-                Intent(appCtx, SummonActivity::class.java)
-                    .putExtra(SummonActivity.EXTRA_START_VOICE, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            builder.addAction(0, "Voice", voicePi)
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            val voicePi = if (hasMic) {
+                PendingIntent.getForegroundService(
+                    appCtx,
+                    REQ_SHADE_VOICE,
+                    Intent(appCtx, AatoLiveVoiceService::class.java)
+                        .setAction(AatoLiveVoiceService.ACTION_START),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            } else {
+                PendingIntent.getActivity(
+                    appCtx,
+                    REQ_SHADE_VOICE,
+                    Intent(appCtx, SummonActivity::class.java)
+                        .putExtra(SummonActivity.EXTRA_START_VOICE, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            }
+            builder.addAction(0, "Live", voicePi)
 
             val newChatPi = PendingIntent.getActivity(
                 appCtx,

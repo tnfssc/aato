@@ -105,6 +105,11 @@
         </service>
 
         <service
+            android:name=".service.AatoLiveVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".service.AatoMcpService"
             android:exported="false"
             android:foregroundServiceType="specialUse">

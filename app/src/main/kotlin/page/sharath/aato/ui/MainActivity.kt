@@ -91,6 +91,7 @@ import kotlinx.coroutines.launch
 import page.sharath.aato.AatoApp
 import page.sharath.aato.service.AatoAgentService
 import page.sharath.aato.service.AatoControlManager
+import page.sharath.aato.service.AatoLiveVoiceService
 import page.sharath.aato.service.AatoMcpService
 import page.sharath.aato.service.AatoShadeController
 import page.sharath.aato.service.ShizukuControlClient
@@ -162,9 +163,11 @@ class MainActivity : ComponentActivity() {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             val agentRunning = AatoApp.instance.liveState.value.running
             val mcpRunning = AatoMcpService.state.value.running
-            if (agentRunning || mcpRunning) {
+            val liveVoiceActive = AatoLiveVoiceService.isActive
+            if (agentRunning || mcpRunning || liveVoiceActive) {
                 if (agentRunning) AatoAgentService.stopActiveRun(this)
                 if (mcpRunning) AatoMcpService.stopFromKillSwitch(this)
+                if (!agentRunning && liveVoiceActive) AatoLiveVoiceService.stopLive(this)
                 return true
             }
         }

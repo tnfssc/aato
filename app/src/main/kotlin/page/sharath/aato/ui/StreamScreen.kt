@@ -132,7 +132,7 @@ import page.sharath.aato.AatoApp
 import page.sharath.aato.core.AgentSession
 import page.sharath.aato.data.StreamStore
 import page.sharath.aato.service.AatoControlManager
-import page.sharath.aato.service.AatoVoiceController
+import page.sharath.aato.service.AatoLiveVoiceService
 import page.sharath.aato.service.ShizukuControlClient
 import page.sharath.aato.service.ShizukuGrantHelper
 import page.sharath.aato.ui.theme.AatoColors
@@ -212,6 +212,7 @@ fun StreamScreen(
     val activeChatId by app.chats.activeChatId.collectAsState()
     val entries by app.chats.activeEntries.collectAsState()
     val live by app.liveState.collectAsState()
+    val liveVoice by AatoLiveVoiceService.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val activeChat = remember(chats, activeChatId) { chats.firstOrNull { it.id == activeChatId } }
@@ -255,7 +256,7 @@ fun StreamScreen(
     var attachedImage by remember { mutableStateOf<PickedImage?>(null) }
     var lightboxArtifact by remember { mutableStateOf<Pair<File, String>?>(null) }
 
-    // 1-tap Voice Sheet launcher (zero overlay — opens translucent SummonActivity in voice mode)
+    // 1-tap Continuous Skydive Live Voice launcher (runs full-duplex mic FGS & minimizes Aato!)
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(voiceError) {
@@ -265,20 +266,23 @@ fun StreamScreen(
         }
     }
 
-    fun launchVoiceSheet() {
+    fun startSkydiveLiveVoice() {
+        if (liveVoice.active) {
+            AatoHaptics.tick(view)
+            AatoLiveVoiceService.toggleMute(ctx)
+            return
+        }
         AatoHaptics.confirm(view)
-        ctx.startActivity(
-            Intent(ctx, SummonActivity::class.java)
-                .putExtra(SummonActivity.EXTRA_START_VOICE, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-        )
+        if (AatoLiveVoiceService.startLive(ctx)) {
+            (ctx as? android.app.Activity)?.moveTaskToBack(true)
+        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            launchVoiceSheet()
+            startSkydiveLiveVoice()
         } else {
             voiceError = "Microphone permission needed"
         }
@@ -290,7 +294,7 @@ fun StreamScreen(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            launchVoiceSheet()
+            startSkydiveLiveVoice()
         } else {
             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -836,6 +840,111 @@ fun StreamScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = dockBottomExtraDp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Active Skydive Live Voice strip (real-time waveform + captions + Mute / End)
+            AnimatedVisibility(
+                visible = liveVoice.active,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(AatoMotion.FAST_MS)),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(AatoMotion.FAST_MS)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .boneSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            background = if (liveVoice.muted) AatoColors.SurfaceRaised else AatoColors.EmeraldTint,
+                            border = if (liveVoice.muted) AatoColors.SurfaceBorder else AatoColors.EmeraldStroke,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("aato_live_voice_strip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // 4 audio-reactive waveform bars
+                    val rms = if (liveVoice.muted) 0f else liveVoice.rms.coerceIn(0f, 1f)
+                    val barScales = listOf(0.55f, 1.0f, 0.78f, 0.45f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        modifier = Modifier.height(18.dp),
+                    ) {
+                        barScales.forEach { mult ->
+                            val h by animateDpAsState(
+                                targetValue = (4f + (rms * 14f * mult)).dp,
+                                animationSpec = tween(durationMillis = 80),
+                                label = "skydive_bar_$mult",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(h)
+                                    .clip(CircleShape)
+                                    .background(if (liveVoice.muted) AatoColors.Muted else AatoColors.Emerald),
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                liveVoice.partial.isNotBlank() -> "\"${liveVoice.partial}\""
+                                liveVoice.muted -> "Live voice · Muted"
+                                else -> liveVoice.status.ifBlank { "Live · speak anytime" }
+                            },
+                            style = AatoTypography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = AatoColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (liveVoice.error != null) {
+                            Text(
+                                text = liveVoice.error.orEmpty(),
+                                style = AatoTypography.bodySmall.copy(fontSize = 11.sp),
+                                color = AatoColors.Amber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .boneSurface(
+                                shape = CircleShape,
+                                background = AatoColors.Surface,
+                                border = AatoColors.SurfaceBorder,
+                            )
+                            .aatoPress(pressedScale = 0.94f, haptic = true) {
+                                AatoLiveVoiceService.toggleMute(ctx)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("aato_live_voice_mute"),
+                    ) {
+                        Text(
+                            text = if (liveVoice.muted) "Unmute" else "Mute",
+                            style = AatoTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = AatoColors.Ink,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(AatoColors.Surface)
+                            .aatoPress(pressedScale = 0.90f, haptic = true) {
+                                AatoLiveVoiceService.stopLive(ctx)
+                            }
+                            .testTag("aato_live_voice_end"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CloseIcon(color = AatoColors.SubInk, size = 11.dp)
+                    }
+                }
+            }
+
             // Subtle voice status / error toast pill
             AnimatedVisibility(
                 visible = voiceError != null,
@@ -1044,7 +1153,7 @@ fun StreamScreen(
                     targetValue = when (actionMode) {
                         ComposerActionMode.STOP -> AatoColors.DangerTint
                         ComposerActionMode.SEND -> AatoColors.Primary
-                        ComposerActionMode.VOICE_CHAT -> AatoColors.EmeraldTint
+                        ComposerActionMode.VOICE_CHAT -> if (liveVoice.active && !liveVoice.muted) AatoColors.Emerald else AatoColors.EmeraldTint
                     },
                     animationSpec = tween(durationMillis = AatoMotion.FAST_MS),
                     label = "composer_action_bg",
@@ -1095,7 +1204,10 @@ fun StreamScreen(
                         when (mode) {
                             ComposerActionMode.STOP -> StopIcon(color = AatoColors.Danger, size = 16.dp)
                             ComposerActionMode.SEND -> ArrowUpIcon(color = AatoColors.OnPrimary, size = 18.dp)
-                            ComposerActionMode.VOICE_CHAT -> WaveformIcon(color = AatoColors.Emerald, size = 20.dp)
+                            ComposerActionMode.VOICE_CHAT -> WaveformIcon(
+                                color = if (liveVoice.active && !liveVoice.muted) AatoColors.OnPrimary else AatoColors.Emerald,
+                                size = 20.dp,
+                            )
                         }
                     }
                 }

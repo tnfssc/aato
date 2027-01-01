@@ -90,6 +90,11 @@ class AatoAssistSession(context: Context) : VoiceInteractionSession(context) {
             return
         }
 
+        if (AatoApp.instance.prefs.powerButtonSkydiveVoice && AatoLiveVoiceService.startLive(context)) {
+            hide()
+            return
+        }
+
         val intent = Intent(context, SummonActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(SummonActivity.EXTRA_START_VOICE, AatoApp.instance.prefs.powerButtonSkydiveVoice)
